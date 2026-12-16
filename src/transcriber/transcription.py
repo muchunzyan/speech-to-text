@@ -3,6 +3,7 @@ from __future__ import annotations
 import importlib.util
 import io
 import multiprocessing
+import os
 import queue
 import time
 from collections.abc import Callable
@@ -86,7 +87,7 @@ def _format_elapsed(seconds: float) -> str:
 
 
 def _can_overlap(request: TranscriptionRequest, audio: Path) -> bool:
-    if request.speaker_count is None or diarization.cpu_threads() < 6:
+    if request.speaker_count is None or (os.cpu_count() or 1) < 8:
         return False
     device = detect_device_capabilities()
     if not device.gpu_acceleration or device.memory_gb < 16:
@@ -145,6 +146,11 @@ def _transcribe_in_child(
             )
             result_queue.put({"event": "asr"})
         if engine == "gigaam":
+            if parallel:
+                import torch
+
+                # Limit only this worker while sherpa-onnx is also using the CPU.
+                torch.set_num_threads(min(4, torch.get_num_threads()))
             raw_result = giga.transcribe(
                 audio_path,
                 Path(model_path),

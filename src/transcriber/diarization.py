@@ -84,7 +84,7 @@ def prepare(cache: Path, offline: bool) -> Path:
 
 def cpu_threads() -> int:
     """Keep spare CPU capacity for the UI, FFmpeg and the recognition worker."""
-    return min(8, max(1, (os.cpu_count() or 1) - 2))
+    return min(5, max(1, (os.cpu_count() or 1) // 2))
 
 
 def _merge_voices(vectors: dict[int, Any], durations: dict[int, float]) -> dict[int, int]:

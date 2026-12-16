@@ -105,7 +105,7 @@ def test_web_speaker_names_update_all_exports(tmp_path, monkeypatch):
                 assert data.json()["segments"][1]["speaker"] == "Олег"
 
 
-@pytest.mark.parametrize("cores, expected", [(None, 1), (2, 1), (4, 2), (8, 6), (14, 8), (32, 8)])
+@pytest.mark.parametrize("cores, expected", [(None, 1), (2, 1), (4, 2), (8, 4), (14, 5), (32, 5)])
 def test_cpu_thread_budget(monkeypatch, cores, expected):
     monkeypatch.setattr(diarization.os, "cpu_count", lambda: cores)
     assert diarization.cpu_threads() == expected
@@ -131,14 +131,14 @@ def test_manual_count_bypasses_automatic_merging(tmp_path, monkeypatch):
 
     def fake_detector(cfg):
         assert cfg.clustering.num_clusters == 4
-        assert cfg.segmentation.num_threads == cfg.embedding.num_threads == 6
+        assert cfg.segmentation.num_threads == cfg.embedding.num_threads == 5
         turns = [SimpleNamespace(speaker=i, start=i, end=i + 1) for i in range(4)]
         return SimpleNamespace(
             sample_rate=16000,
             process=lambda *a, **k: SimpleNamespace(sort_by_start_time=lambda: turns),
         )
 
-    monkeypatch.setattr(diarization, "cpu_threads", lambda: 6)
+    monkeypatch.setattr(diarization, "cpu_threads", lambda: 5)
     monkeypatch.setattr(diarization, "_consolidate", lambda *args: pytest.fail("unexpected merge"))
     monkeypatch.setattr(sherpa, "OfflineSpeakerDiarization", fake_detector)
     monkeypatch.setattr(sherpa.OfflineSpeakerDiarizationConfig, "validate", lambda cfg: True)
@@ -154,3 +154,21 @@ def test_auto_limit_uses_closest_voice_instead_of_truncating():
     mapping = diarization._merge_voices(vectors, {i: 20 - i for i in vectors})
     assert len(set(mapping.values())) == 16
     assert mapping[16] == 3
+
+
+@pytest.mark.parametrize(
+    "parallel, available, expected", [(True, 10, [4]), (True, 2, [2]), (False, 10, [])]
+)
+def test_gigaam_thread_limit_only_during_overlap(monkeypatch, parallel, available, expected):
+    import torch
+
+    limits = []
+    monkeypatch.setattr(torch, "get_num_threads", lambda: available)
+    monkeypatch.setattr(torch, "set_num_threads", limits.append)
+    monkeypatch.setattr(transcription.giga, "transcribe", lambda *args, **kwargs: {})
+    events = Queue()
+    transcription._transcribe_in_child(
+        "audio.wav", "model", "ru", None, "gigaam", events, parallel=parallel
+    )
+    assert events.get_nowait()["ok"]
+    assert limits == expected

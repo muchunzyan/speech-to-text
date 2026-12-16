@@ -144,10 +144,12 @@ def test_parallel_requires_capacity_and_cached_models(tmp_path, monkeypatch, mem
     audio.write_bytes(bytes(1_000_000))
     device = SimpleNamespace(memory_gb=memory, gpu_acceleration=gpu)
     monkeypatch.setattr(t, "detect_device_capabilities", lambda: device)
-    monkeypatch.setattr(t.diarization, "cpu_threads", lambda: 8)
+    monkeypatch.setattr(t.os, "cpu_count", lambda: 8)
     request = t.TranscriptionRequest(
         audio, "source.wav", tmp_path, speaker_count=0, model_cache_dir=tmp_path
     )
     assert not t._can_overlap(request, audio)
     monkeypatch.setattr(t.diarization, "ready", lambda cache: True)
     assert t._can_overlap(request, audio) is expected
+    monkeypatch.setattr(t.os, "cpu_count", lambda: 6)
+    assert not t._can_overlap(request, audio)
