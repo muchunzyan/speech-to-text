@@ -5,15 +5,14 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Локальный транскрайбер</title>
     <link rel="icon" href="{{ url_for('static', path='/favicon.svg') }}" type="image/svg+xml">
-    <link rel="stylesheet" href="{{ url_for('static', path='/app.css') }}">
-    <script src="{{ url_for('static', path='/app.js') }}" defer></script>
+    <link rel="stylesheet" href="{{ url_for('static', path='/app.css') }}?v={{ assets['app.css'] }}">
+    <script src="{{ url_for('static', path='/app.js') }}?v={{ assets['app.js'] }}" defer></script>
   </head>
   <body>
     <main class="shell">
       <header class="hero">
-        <div class="privacy-pill"><span></span> Работает локально</div>
-        <h1>Аудио и видео<br>превращаются в текст</h1>
-        <p>Файлы обрабатываются на этом компьютере и не отправляются в облачные сервисы.</p>
+        <h1><img src="{{ url_for('static', path='/favicon.svg') }}" width="38" height="38" alt="">Транскрайбер</h1>
+        <div class="privacy-pill"><span></span>{{ "Офлайн" if offline else "Работает локально" }}</div>
       </header>
 
       <section class="panel">
@@ -21,14 +20,21 @@
           <label class="drop-zone" id="drop-zone" for="media-file">
             <input id="media-file" name="file" type="file"
               accept="audio/*,video/*,.mkv,.flac,.opus" required>
-            <span class="drop-icon">＋</span>
+            <svg class="wave" viewBox="0 0 760 140" preserveAspectRatio="none" aria-hidden="true">
+              {% for height in [6,12,24,16,10,26,38,20,30,54,76,45,22,32,14,24,50,68,94,58,40,74,46,24,12,26,40,20,10,18,8,4] %}
+              <path d="M{{ loop.index0*8+4 }} {{ 70-height/2 }}v{{ height }} M{{ 756-loop.index0*8 }} {{ 70-height/2 }}v{{ height }}"/>
+              {% endfor %}
+            </svg>
+            <svg class="drop-icon" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M12 16V3m-5 5 5-5 5 5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/>
+            </svg>
             <strong id="file-title">Перетащите файл сюда</strong>
-            <small id="file-subtitle">или нажмите, чтобы выбрать аудио или видео</small>
+            <small id="file-subtitle">или <u>выберите аудио или видео</u></small>
           </label>
 
           <div class="settings-grid">
             <div class="model-field">
-              <span class="field-label" id="model-picker-label">Режим</span>
+              <span class="field-label" id="model-picker-label">Режим распознавания</span>
               <input type="hidden" name="model_profile" id="model-profile"
                 value="{{ default_profile }}">
               <div class="model-picker" id="model-picker">
@@ -54,7 +60,7 @@
               </div>
             </div>
             <div class="language-field">
-              <span class="field-label" id="language-picker-label">Язык</span>
+              <span class="field-label" id="language-picker-label">Язык записи</span>
               <input type="hidden" name="language" id="language" value="ru">
               <div class="model-picker" id="language-picker">
                 <button class="model-picker-button language-picker-button"
@@ -63,7 +69,7 @@
                   aria-labelledby="language-picker-label language-picker-title">
                   <span class="model-picker-copy">
                     <strong id="language-picker-title">Русский</strong>
-                    <small>Язык распознавания</small>
+                    <small id="language-hint">Исходная речь</small>
                   </span>
                   <svg class="model-picker-chevron" viewBox="0 0 14 8" aria-hidden="true">
                     <path d="m1 1 6 6 6-6"/>
@@ -83,33 +89,42 @@
           </div>
 
           <section class="model-overview" aria-live="polite">
-            <div class="model-overview-topline">
-              <p class="model-device" id="model-device">Устройство: {{ device_summary }}</p>
-              <div class="model-facts">
+            <div class="model-advice hidden" id="model-advice"></div>
+            <details>
+              <summary>
+                <svg class="line-icon" viewBox="0 0 24 24" aria-hidden="true">
+                  <circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-9v.4"/>
+                </svg>
+                О модели
                 <span id="model-size"></span>
+                <svg class="model-picker-chevron" viewBox="0 0 14 8" aria-hidden="true">
+                  <path d="m1 1 6 6 6-6"/>
+                </svg>
+              </summary>
+              <div class="model-overview-topline">
+                <p class="model-device" id="model-device">{{ device_summary }}</p>
                 <span id="model-engine"></span>
               </div>
-            </div>
-            <div class="model-advice" id="model-advice"></div>
-            <div class="model-overview-content">
-              <div>
-                <h3>О режиме</h3>
-                <p class="model-description" id="model-description"></p>
+              <div class="model-overview-content">
+                <div>
+                  <h3>О режиме</h3>
+                  <p class="model-description" id="model-description"></p>
+                </div>
+                <div>
+                  <h3>Что потребуется</h3>
+                  <p class="model-requirements" id="model-requirements"></p>
+                </div>
               </div>
-              <div>
-                <h3>Что потребуется</h3>
-                <p class="model-requirements" id="model-requirements"></p>
+              <div class="model-overview-footer">
+                <span class="model-cache-path" id="model-cache-path"></span>
+                <button class="model-delete-button hidden" id="delete-model-button" type="button">
+                  <svg viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M4 7h16M9 7V4h6v3m3 0-1 13H7L6 7m4 4v5m4-5v5"/>
+                  </svg>
+                  <span id="delete-model-label">Удалить модель</span>
+                </button>
               </div>
-            </div>
-            <div class="model-overview-footer">
-              <span class="model-cache-path" id="model-cache-path"></span>
-              <button class="model-delete-button hidden" id="delete-model-button" type="button">
-                <svg viewBox="0 0 24 24" aria-hidden="true">
-                  <path d="M4 7h16M9 7V4h6v3m3 0-1 13H7L6 7m4 4v5m4-5v5"/>
-                </svg>
-                <span id="delete-model-label">Удалить модель</span>
-              </button>
-            </div>
+            </details>
           </section>
 
           <label class="prompt-field{% if not selected_profile.supports_prompt %} hidden{% endif %}">
@@ -123,22 +138,34 @@
 
           <div class="speaker-settings">
             <label class="speaker-toggle">
-              <input type="checkbox" name="diarize" id="diarize">
+              <svg class="line-icon" viewBox="0 0 24 24" aria-hidden="true">
+                <circle cx="9" cy="8" r="3.5"/><path d="M2.5 20v-1a5 5 0 0 1 5-5h3a5 5 0 0 1 5 5v1M16 5a3.5 3.5 0 0 1 0 6.5M18 14a5 5 0 0 1 3.5 5v1"/>
+              </svg>
               Разделять по собеседникам
+              <input type="checkbox" name="diarize" id="diarize" role="switch" aria-controls="speaker-options">
             </label>
             <div class="hidden" id="speaker-options">
-              <label>Количество собеседников
-                <select name="speaker_count">
-                  <option value="0">Определить автоматически</option>
-                  {% for number in range(1, 33) %}
-                  <option value="{{ number }}">{{ number }}</option>
-                  {% endfor %}
-                </select>
-              </label>
+              <div class="count-row">
+                <span id="count-title">Количество собеседников</span>
+                <div class="count-controls">
+                  <div class="count-mode" role="radiogroup" aria-labelledby="count-title">
+                    <label><input type="radio" name="count_mode" value="auto" checked>Авто</label>
+                    <label><input type="radio" name="count_mode" value="manual">Вручную</label>
+                  </div>
+                  <div class="stepper hidden" id="stepper">
+                    <button type="button" aria-label="Уменьшить количество">−</button>
+                    <input type="number" inputmode="numeric" name="speaker_count" value="2"
+                      min="1" max="{{ max_speakers }}" step="1" required disabled
+                      aria-labelledby="count-title" aria-describedby="count-range">
+                    <button type="button" aria-label="Увеличить количество">+</button>
+                  </div>
+                </div>
+              </div>
+              <small id="count-range" class="hidden">Введите число от 1 до {{ max_speakers }}.</small>
               <small class="field-help">
                 {% if offline %}Модуль должен быть скачан заранее.
-                {% else %}При первом использовании скачается около 47 МБ без регистрации.{% endif %}
-                Обработка займёт больше времени. Имена можно задать после расшифровки.
+                {% else %}Первая загрузка — около 47 МБ.{% endif %}
+                Имена можно задать после расшифровки.
               </small>
             </div>
           </div>
@@ -187,7 +214,7 @@
         {% if offline %}
           Строгий офлайн-режим включён. Модель должна быть скачана заранее.
         {% else %}
-          При первом запуске выбранная модель будет скачана. Медиафайл при этом никуда не передаётся.
+          Аудио и видео остаются на вашем устройстве. Интернет нужен только для загрузки моделей.
         {% endif %}
       </footer>
     </main>

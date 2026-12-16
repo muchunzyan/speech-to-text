@@ -42,10 +42,28 @@ let activeJobId = null;
 let modelStatuses = new Map();
 
 const diarize = form.elements.diarize;
+const countInput = form.elements.speaker_count;
+const stepper = document.querySelector("#stepper");
+const [decrease, increase] = stepper.querySelectorAll("button");
+
 function updateSpeakerOptions() {
+  const manual = diarize.checked && form.elements.count_mode.value === "manual";
+  const locked = diarize.disabled;
   document.querySelector("#speaker-options").classList.toggle("hidden", !diarize.checked);
+  stepper.classList.toggle("hidden", !manual);
+  document.querySelector("#count-title").textContent = manual
+    ? `Количество собеседников (${countInput.min}–${countInput.max})` : "Количество собеседников";
+  countInput.disabled = locked || !manual;
+  decrease.disabled = countInput.disabled || countInput.valueAsNumber <= Number(countInput.min);
+  increase.disabled = countInput.disabled || countInput.valueAsNumber >= Number(countInput.max);
+  document.querySelector("#count-range").classList.toggle("hidden", !manual || countInput.validity.valid);
 }
+
 diarize.addEventListener("change", updateSpeakerOptions);
+document.querySelector(".count-mode").addEventListener("change", updateSpeakerOptions);
+countInput.addEventListener("input", updateSpeakerOptions);
+decrease.addEventListener("click", () => { countInput.stepDown(); updateSpeakerOptions(); });
+increase.addEventListener("click", () => { countInput.stepUp(); updateSpeakerOptions(); });
 updateSpeakerOptions();
 
 const stageTitles = {
@@ -74,6 +92,7 @@ function setFormLocked(locked) {
   deleteModelButton.disabled = locked;
   modelPickerButton.disabled = locked;
   updateModelControls(locked);
+  updateSpeakerOptions();
   modelPickerMenu.querySelectorAll("button").forEach((button) => {
     button.disabled = locked;
   });
@@ -103,6 +122,8 @@ function updateModelControls(locked) {
   prompt.closest(".prompt-field").classList.toggle("hidden", !model.supports_prompt);
   prompt.disabled = locked || !model.supports_prompt;
   languagePickerButton.disabled = locked || model.auto_only;
+  document.querySelector("#language-hint").textContent = model.auto_only
+    ? "Русский и английский" : "Исходная речь";
   languagePickerTitle.textContent = model.auto_only
     ? "Автоматически"
     : languagePickerMenu.querySelector(`[data-value="${languageInput.value}"]`).textContent;
@@ -124,8 +145,8 @@ function updateModelDescription() {
   modelDescription.textContent = model?.description || "";
   modelRequirements.textContent = model.requirements;
   modelAdvice.textContent = model?.suitability_message || "";
-  modelAdvice.className = `model-advice ${model?.suitability || ""}`;
-  modelSize.textContent = `Модель ${model.size_hint}`;
+  modelAdvice.className = model.suitability === "demanding" ? "model-advice demanding" : "hidden";
+  modelSize.textContent = `${model.downloaded ? "На диске" : "Загрузка"} ${model.size_hint}`;
   modelEngine.textContent = model.engine_title;
   deleteModelButton.classList.toggle("hidden", !model?.downloaded);
   modelPickerMenu.querySelectorAll(".model-option").forEach((option) => {
@@ -238,6 +259,7 @@ async function refreshModelStatuses() {
 
 function showSelectedFile(file) {
   if (!file) return;
+  dropZone.classList.add("has-file");
   fileTitle.textContent = file.name;
   fileSubtitle.textContent = `${(file.size / 1024 / 1024).toFixed(1)} МБ`;
 }
@@ -487,6 +509,7 @@ form.addEventListener("submit", (event) => {
     if (!confirmed) return;
   }
   const formData = new FormData(form);
+  formData.delete("count_mode");
   if (selectedModel?.auto_only) formData.set("language", "auto");
   setFormLocked(true);
   submitButton.textContent = "Загружаем…";

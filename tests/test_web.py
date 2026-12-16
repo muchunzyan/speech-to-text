@@ -117,3 +117,28 @@ def test_gigaam_options(tmp_path):
             )
             assert response.status_code == 422
             assert "Whisper Small" in response.json()["detail"]
+
+
+def test_speaker_count_manual_range_and_auto(tmp_path):
+    manager = JobManager(transcriber=FakeTranscriber(), models_dir=tmp_path)
+    with TestClient(create_app(Settings(offline=True), manager)) as client:
+        page = client.get("/").text
+        assert 'name="speaker_count"' in page and 'min="1" max="16"' in page
+        assert "app.css?v=" in page and "app.js?v=" in page
+
+        def submit(**fields):
+            return client.post(
+                "/api/jobs",
+                files={"file": ("sample.wav", b"sample")},
+                data={"diarize": "on", **fields},
+            )
+
+        for value in (0, 1.5, 17):
+            assert submit(speaker_count=value).status_code == 422
+        for value in (1, 16):
+            response = submit(speaker_count=value)
+            assert response.status_code == 202
+            assert manager.get(response.json()["id"]).speaker_count == value
+        auto = submit()
+        assert auto.status_code == 202
+        assert manager.get(auto.json()["id"]).speaker_count == 0

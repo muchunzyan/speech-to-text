@@ -22,6 +22,8 @@ from transcriber.models import (
     model_repository,
 )
 
+MAX_SPEAKERS = 16
+
 SUPPORTED_EXTENSIONS = {
     ".aac",
     ".aiff",
@@ -75,6 +77,11 @@ def create_app(settings: Settings | None = None, manager: JobManager | None = No
             request=request,
             name="index.html",
             context={
+                "assets": {
+                    name: (web_dir / "static" / name).stat().st_mtime_ns
+                    for name in ("app.css", "app.js")
+                },
+                "max_speakers": MAX_SPEAKERS,
                 "profiles": profiles,
                 "default_profile": default_profile,
                 "selected_profile": selected_profile,
@@ -114,7 +121,7 @@ def create_app(settings: Settings | None = None, manager: JobManager | None = No
         language: Annotated[str, Form()] = "ru",
         initial_prompt: Annotated[str, Form()] = "",
         diarize: Annotated[bool, Form()] = False,
-        speaker_count: Annotated[int, Form(ge=0, le=32)] = 0,
+        speaker_count: Annotated[int | None, Form(ge=1, le=MAX_SPEAKERS)] = None,
     ) -> dict:
         original_name = Path(file.filename or "media").name
         suffix = Path(original_name).suffix.lower()
@@ -140,7 +147,7 @@ def create_app(settings: Settings | None = None, manager: JobManager | None = No
             language=selected_language,
             initial_prompt=prompt,
             offline=settings.offline,
-            speaker_count=speaker_count if diarize else None,
+            speaker_count=(speaker_count or 0) if diarize else None,
         )
         try:
             with job.input_path.open("wb") as destination:
