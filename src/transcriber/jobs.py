@@ -13,7 +13,7 @@ from typing import Any, Protocol
 
 from transcriber.models import default_model_cache_directory
 from transcriber.transcription import (
-    LocalWhisperTranscriber,
+    LocalTranscriber,
     TranscriptionCancelled,
     TranscriptionRequest,
     TranscriptionResult,
@@ -87,7 +87,7 @@ class JobManager:
         self.root = Path(tempfile.mkdtemp(prefix="local-transcriber-"))
         self.models_dir = models_dir or default_model_cache_directory()
         self.models_dir.mkdir(parents=True, exist_ok=True)
-        self._transcriber = transcriber or LocalWhisperTranscriber()
+        self._transcriber = transcriber or LocalTranscriber()
         self._jobs: dict[str, Job] = {}
         self._jobs_lock = threading.RLock()
         self._queue: queue.Queue[str | None] = queue.Queue()

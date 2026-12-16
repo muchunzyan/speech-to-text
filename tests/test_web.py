@@ -99,3 +99,21 @@ def test_web_deletes_managed_model(tmp_path):
         assert response.json()["deleted"] is True
         assert not repository_dir.exists()
 
+
+
+def test_gigaam_options(tmp_path):
+    manager = JobManager(transcriber=FakeTranscriber(), models_dir=tmp_path)
+    app = create_app(Settings(models_dir=tmp_path), manager=manager)
+    with TestClient(app) as client:
+        profiles = client.get("/api/models").json()["models"]
+        assert [p["model_name"] for p in profiles] == [
+            "Whisper Small", "GigaAM v4", "GigaAM Multilingual v2"
+        ]
+        for key in ("balanced", "quality"):
+            response = client.post(
+                "/api/jobs",
+                files={"file": ("sample.wav", b"sample")},
+                data={"model_profile": key, "initial_prompt": "Термин"},
+            )
+            assert response.status_code == 422
+            assert "Whisper Small" in response.json()["detail"]

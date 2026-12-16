@@ -14,6 +14,7 @@ from typing import Any
 from huggingface_hub import snapshot_download
 from tqdm.auto import tqdm
 
+from transcriber import gigaam_backend as giga
 from transcriber.exporters import normalize_segments, write_exports
 from transcriber.media import extract_audio
 from transcriber.models import (
@@ -90,7 +91,9 @@ def _transcribe_in_child(
 ) -> None:
     """Run inference in a child process so an active job can be cancelled."""
     try:
-        if engine == "mlx":
+        if engine == "gigaam":
+            raw_result = giga.transcribe(audio_path, Path(model_path), language, result_queue)
+        elif engine == "mlx":
             raw_result = _transcribe_with_mlx(
                 audio_path, model_path, language, initial_prompt, result_queue
             )
@@ -105,14 +108,12 @@ def _transcribe_in_child(
                 "event": "result",
                 "ok": True,
                 "text": str(raw_result.get("text", "")).strip(),
-                "language": raw_result.get("language") or language,
+                "language": raw_result.get("language", language),
                 "segments": normalize_segments(raw_result.get("segments")),
             }
         )
     except Exception as exc:
-        result_queue.put(
-            {"event": "result", "ok": False, "error": f"{type(exc).__name__}: {exc}"}
-        )
+        result_queue.put({"event": "result", "ok": False, "error": f"{type(exc).__name__}: {exc}"})
 
 
 def _transcribe_with_mlx(
@@ -165,16 +166,10 @@ def _transcribe_with_faster_whisper(
         device = "cpu"
         compute_type = "int8"
         model = WhisperModel(model_path, device=device, compute_type=compute_type)
-    result_queue.put(
-        {"event": "model_loaded", "device": device, "compute_type": compute_type}
-    )
+    result_queue.put({"event": "model_loaded", "device": device, "compute_type": compute_type})
     kwargs: dict[str, Any] = {
-        "condition_on_previous_text": WHISPER_DECODING_OPTIONS[
-            "condition_on_previous_text"
-        ],
-        "compression_ratio_threshold": WHISPER_DECODING_OPTIONS[
-            "compression_ratio_threshold"
-        ],
+        "condition_on_previous_text": WHISPER_DECODING_OPTIONS["condition_on_previous_text"],
+        "compression_ratio_threshold": WHISPER_DECODING_OPTIONS["compression_ratio_threshold"],
     }
     if language:
         kwargs["language"] = language
@@ -218,6 +213,15 @@ def _download_model_in_child(repository: str, cache_dir: str, result_queue: Any)
             return result
 
     try:
+        if repository in giga.TOKENIZERS:
+
+            def report(received: int) -> None:
+                with suppress(queue.Full):
+                    result_queue.put_nowait({"event": "progress", "downloaded": received})
+
+            directory = giga.download(repository, Path(cache_dir) / repository, report)
+            result_queue.put({"event": "result", "ok": True, "path": str(directory)})
+            return
         model_path = snapshot_download(
             repo_id=repository,
             cache_dir=cache_dir,
@@ -226,12 +230,10 @@ def _download_model_in_child(repository: str, cache_dir: str, result_queue: Any)
         )
         result_queue.put({"event": "result", "ok": True, "path": model_path})
     except Exception as exc:
-        result_queue.put(
-            {"event": "result", "ok": False, "error": f"{type(exc).__name__}: {exc}"}
-        )
+        result_queue.put({"event": "result", "ok": False, "error": f"{type(exc).__name__}: {exc}"})
 
 
-class LocalWhisperTranscriber:
+class LocalTranscriber:
     @staticmethod
     def _cancelled(request: TranscriptionRequest) -> bool:
         return bool(request.is_cancelled and request.is_cancelled())
@@ -352,7 +354,7 @@ class LocalWhisperTranscriber:
         progress: ProgressCallback,
     ) -> dict[str, Any]:
         context = multiprocessing.get_context("spawn")
-        engine = inference_engine()
+        engine = get_model_profile(request.model_profile).engine(inference_engine())
         result_queue = context.Queue(maxsize=3)
         process = context.Process(
             target=_transcribe_in_child,
@@ -364,7 +366,7 @@ class LocalWhisperTranscriber:
                 engine,
                 result_queue,
             ),
-            name=f"{engine}-whisper-inference",
+            name=f"{engine}-inference",
         )
         process.start()
         started_at = time.monotonic()
@@ -385,6 +387,8 @@ class LocalWhisperTranscriber:
                         inference_started_at = time.monotonic()
                         if event.get("device") == "cuda":
                             device_label = "GPU"
+                        elif event.get("device") == "mps":
+                            device_label = "Metal"
                         elif event.get("device") == "cpu":
                             device_label = "CPU"
                     elif event.get("event") == "result":
@@ -438,6 +442,12 @@ class LocalWhisperTranscriber:
     ) -> TranscriptionResult:
         profile = get_model_profile(request.model_profile)
         self._check_cancelled(request)
+        engine = profile.engine(inference_engine())
+        package = {"mlx": "mlx_whisper", "ctranslate2": "faster_whisper", "gigaam": "gigaam"}[
+            engine
+        ]
+        if importlib.util.find_spec(package) is None:
+            raise RuntimeError(f"{package} не установлен. Переустановите зависимости проекта.")
         progress("preparing", 10, "Подготавливаем аудиодорожку")
         try:
             audio_path = extract_audio(
@@ -450,13 +460,6 @@ class LocalWhisperTranscriber:
 
         model_path = self._ensure_model(request, progress)
         self._check_cancelled(request)
-        engine = inference_engine()
-        package = "mlx_whisper" if engine == "mlx" else "faster_whisper"
-        if importlib.util.find_spec(package) is None:
-            display_name = "mlx-whisper" if engine == "mlx" else "faster-whisper"
-            raise RuntimeError(
-                f"{display_name} не установлен. Переустановите зависимости проекта."
-            )
         raw_result = self._run_inference(request, audio_path, model_path, progress)
         text = raw_result["text"]
         detected_language = raw_result["language"]
@@ -480,4 +483,3 @@ class LocalWhisperTranscriber:
             segments=segments,
             files=files,
         )
-

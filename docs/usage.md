@@ -49,7 +49,7 @@ python -m pip install -e ".[dev]"
 transcriber doctor
 ```
 
-Команда проверяет FFmpeg, совместимость платформы и установленный движок. На Mac проверяется
+Команда проверяет FFmpeg, совместимость платформы, GigaAM и движок Whisper. На Mac проверяется
 `mlx-whisper` и Metal; на Windows — `faster-whisper`, CTranslate2 и доступность CUDA или CPU.
 
 ## Скачивание моделей
@@ -60,7 +60,14 @@ transcriber models download balanced
 transcriber models download quality
 ```
 
-Для обычного использования достаточно `balanced`.
+Выберите одну команду для нужной модели. Профиль `fast` загружает Whisper Small,
+`balanced` — GigaAM v4, `quality` — GigaAM Multilingual v2. При переходе со старой
+версии скрипты запуска установят новые зависимости. Для ручной установки
+повторите `python -m pip install -e .` в активированном окружении.
+
+У GigaAM v4 выбор языка автоматический. В Multilingual v2 можно указать русский,
+английский или выбрать автоопределение для остальных языков. Контекстные подсказки
+доступны в Whisper Small.
 
 ## Запуск веб-интерфейса
 
@@ -95,7 +102,7 @@ transcriber web --port 8080
 transcriber web --offline
 ```
 
-В офлайн-режиме Hugging Face не скачивает отсутствующую модель. Поэтому сначала выполните
+В офлайн-режиме приложение не скачивает отсутствующую модель. Поэтому сначала выполните
 `transcriber models download balanced` при доступном интернете.
 
 ## Переменные окружения

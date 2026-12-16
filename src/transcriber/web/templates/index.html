@@ -112,7 +112,7 @@
             </div>
           </section>
 
-          <label class="prompt-field">
+          <label class="prompt-field{% if not selected_profile.supports_prompt %} hidden{% endif %}">
             <span>Контекст и термины <em>необязательно</em></span>
             <small class="field-help">
               Помогает точнее распознавать имена, названия, аббревиатуры и профессиональные слова.
@@ -157,7 +157,6 @@
       </section>
 
       <footer>
-        Движок: {{ engine_title }}.<br>
         {% if offline %}
           Строгий офлайн-режим включён. Модель должна быть скачана заранее.
         {% else %}

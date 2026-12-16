@@ -4,6 +4,7 @@ import argparse
 import importlib.util
 import platform
 
+from transcriber import gigaam_backend as giga
 from transcriber.config import Settings
 from transcriber.media import require_ffmpeg
 from transcriber.models import (
@@ -63,6 +64,15 @@ def _doctor() -> int:
         print(f"✗ {exc}")
         return 1
 
+    try:
+        import gigaam  # noqa: F401
+        import torch
+
+        print(f"✓ GigaAM и PyTorch {torch.__version__} установлены")
+    except (ImportError, OSError, RuntimeError) as exc:
+        errors.append(str(exc))
+        print(f"✗ Не удалось загрузить GigaAM: {exc}")
+
     if engine == "mlx":
         if importlib.util.find_spec("mlx_whisper") is None:
             errors.append("mlx-whisper не установлен")
@@ -85,14 +95,10 @@ def _doctor() -> int:
 
             cuda_devices = ctranslate2.get_cuda_device_count()
             if cuda_devices:
-                compute_types = ", ".join(
-                    sorted(ctranslate2.get_supported_compute_types("cuda"))
-                )
+                compute_types = ", ".join(sorted(ctranslate2.get_supported_compute_types("cuda")))
                 print(f"✓ Faster Whisper: CUDA, устройств {cuda_devices} ({compute_types})")
             else:
-                compute_types = ", ".join(
-                    sorted(ctranslate2.get_supported_compute_types("cpu"))
-                )
+                compute_types = ", ".join(sorted(ctranslate2.get_supported_compute_types("cpu")))
                 print(f"✓ Faster Whisper: CPU ({compute_types})")
         except (ImportError, OSError, RuntimeError) as exc:
             errors.append(f"CTranslate2 не удалось запустить: {exc}")
@@ -108,7 +114,15 @@ def _download_model(profile_key: str) -> None:
     models_dir.mkdir(parents=True, exist_ok=True)
     repository = model_repository(profile)
     print(f"Скачиваем {profile.title}: {repository}")
-    path = snapshot_download(repo_id=repository, cache_dir=models_dir)
+    if profile.gigaam:
+        from tqdm import tqdm
+
+        with tqdm(unit="B", unit_scale=True) as bar:
+            path = giga.download(
+                repository, models_dir / repository, lambda n: bar.update(n - bar.n)
+            )
+    else:
+        path = snapshot_download(repo_id=repository, cache_dir=models_dir)
     print(f"Модель сохранена: {path}")
 
 
@@ -120,4 +134,3 @@ def main() -> None:
         raise SystemExit(_doctor())
     elif args.command == "models" and args.models_command == "download":
         _download_model(args.profile)
-

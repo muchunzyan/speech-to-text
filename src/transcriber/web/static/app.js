@@ -64,7 +64,7 @@ function setFormLocked(locked) {
   submitButton.disabled = locked;
   deleteModelButton.disabled = locked;
   modelPickerButton.disabled = locked;
-  languagePickerButton.disabled = locked;
+  updateModelControls(locked);
   modelPickerMenu.querySelectorAll("button").forEach((button) => {
     button.disabled = locked;
   });
@@ -84,9 +84,25 @@ function createBadge(text, className = "") {
   return badge;
 }
 
+function updateModelControls(locked) {
+  const model = modelStatuses.get(modelInput.value);
+  if (!model) {
+    languagePickerButton.disabled = locked;
+    return;
+  }
+  const prompt = form.elements.initial_prompt;
+  prompt.closest(".prompt-field").classList.toggle("hidden", !model.supports_prompt);
+  prompt.disabled = locked || !model.supports_prompt;
+  languagePickerButton.disabled = locked || model.auto_only;
+  languagePickerTitle.textContent = model.auto_only
+    ? "Автоматически"
+    : languagePickerMenu.querySelector(`[data-value="${languageInput.value}"]`).textContent;
+}
+
 function updateModelDescription() {
   const model = modelStatuses.get(modelInput.value);
   if (!model) return;
+  updateModelControls(submitButton.disabled);
   modelPickerTitle.textContent = model.title;
   modelPickerName.textContent = model.model_name;
   modelPickerBadges.replaceChildren();
@@ -415,6 +431,7 @@ form.addEventListener("submit", (event) => {
     if (!confirmed) return;
   }
   const formData = new FormData(form);
+  if (selectedModel?.auto_only) formData.set("language", "auto");
   setFormLocked(true);
   submitButton.textContent = "Загружаем…";
   statusPanel.classList.remove("hidden");

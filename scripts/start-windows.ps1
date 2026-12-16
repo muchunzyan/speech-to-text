@@ -6,7 +6,7 @@ $transcriber = Join-Path $projectRoot ".venv\Scripts\transcriber.exe"
 
 $compatibleEnvironment = $false
 if ((Test-Path $python) -and (Test-Path $transcriber)) {
-    & $python -c "import platform, sys; raise SystemExit(sys.version_info[:2] != (3, 11) or platform.machine().lower() not in ('amd64', 'x86_64'))" 2>$null
+    & $python -c "import importlib.util, platform, sys; raise SystemExit(importlib.util.find_spec('gigaam') is None or sys.version_info[:2] != (3, 11) or platform.machine().lower() not in ('amd64', 'x86_64'))" 2>$null
     $compatibleEnvironment = $LASTEXITCODE -eq 0
 }
 

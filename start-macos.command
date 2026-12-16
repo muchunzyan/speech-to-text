@@ -12,7 +12,8 @@ if [[ -x /opt/homebrew/bin/brew ]]; then
   eval "$(/opt/homebrew/bin/brew shellenv)"
 fi
 
-if [[ ! -x "$transcriber" ]]; then
+if [[ ! -x "$transcriber" ]] || ! "$project_root/.venv/bin/python" -c \
+  'import importlib.util, sys; sys.exit(importlib.util.find_spec("gigaam") is None)'; then
   echo "First launch: preparing Local Transcriber..."
   bash "$project_root/scripts/setup-macos.sh"
 fi
