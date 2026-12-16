@@ -55,18 +55,16 @@ def test_inference_engine_rejects_unsupported_platform():
 
 
 def test_model_profile_uses_backend_specific_weights():
-    profile = MODEL_PROFILES["balanced"]
-    assert model_repository(profile, "mlx") == "mlx-community/whisper-large-v3-turbo"
-    assert (
-        model_repository(profile, "ctranslate2")
-        == "mobiuslabsgmbh/faster-whisper-large-v3-turbo"
-    )
+    profile = MODEL_PROFILES["fast"]
+    assert model_repository(profile, "mlx") == "mlx-community/whisper-small-mlx"
+    assert model_repository(profile, "ctranslate2") == "Systran/faster-whisper-small"
 
 
 @pytest.mark.parametrize(
     ("device", "expected"),
     [
         (DeviceCapabilities("Windows", 8), "fast"),
+        (DeviceCapabilities("Windows", 16), "balanced"),
         (DeviceCapabilities("Windows", 16, "NVIDIA", 6, True), "balanced"),
         (DeviceCapabilities("Windows", 32, "NVIDIA", 12, True), "quality"),
         (DeviceCapabilities("Darwin", 8, "Apple Silicon", 8, True), "fast"),

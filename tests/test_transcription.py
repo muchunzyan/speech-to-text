@@ -3,7 +3,7 @@ from types import SimpleNamespace
 
 from transcriber.transcription import (
     WHISPER_DECODING_OPTIONS,
-    LocalWhisperTranscriber,
+    LocalTranscriber,
     TranscriptionRequest,
     _transcribe_with_faster_whisper,
 )
@@ -15,7 +15,7 @@ def test_decoding_options_protect_against_repetition_loops():
 
 
 def test_missing_model_reports_explicit_download_stage(monkeypatch, tmp_path):
-    transcriber = LocalWhisperTranscriber()
+    transcriber = LocalTranscriber()
     request = TranscriptionRequest(
         source=tmp_path / "source.wav",
         original_name="source.wav",

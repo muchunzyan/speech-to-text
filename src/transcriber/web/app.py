@@ -10,15 +10,15 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
+from transcriber import gigaam_backend as giga
 from transcriber.config import Settings
+from transcriber.diarization import MAX_SPEAKERS
 from transcriber.jobs import JobManager
 from transcriber.models import (
     choose_default_model_profile,
     delete_cached_model,
     detect_device_capabilities,
-    engine_title,
     get_model_profile,
-    inference_engine,
     model_profiles_public,
     model_repository,
 )
@@ -76,11 +76,15 @@ def create_app(settings: Settings | None = None, manager: JobManager | None = No
             request=request,
             name="index.html",
             context={
+                "assets": {
+                    name: (web_dir / "static" / name).stat().st_mtime_ns
+                    for name in ("app.css", "app.js")
+                },
+                "max_speakers": MAX_SPEAKERS,
                 "profiles": profiles,
                 "default_profile": default_profile,
                 "selected_profile": selected_profile,
                 "offline": settings.offline,
-                "engine_title": engine_title(inference_engine()),
                 "device_summary": device.summary,
             },
         )
@@ -115,6 +119,8 @@ def create_app(settings: Settings | None = None, manager: JobManager | None = No
         model_profile: Annotated[str, Form()] = "balanced",
         language: Annotated[str, Form()] = "ru",
         initial_prompt: Annotated[str, Form()] = "",
+        diarize: Annotated[bool, Form()] = False,
+        speaker_count: Annotated[int | None, Form(ge=1, le=MAX_SPEAKERS)] = None,
     ) -> dict:
         original_name = Path(file.filename or "media").name
         suffix = Path(original_name).suffix.lower()
@@ -122,18 +128,25 @@ def create_app(settings: Settings | None = None, manager: JobManager | None = No
             allowed = ", ".join(sorted(SUPPORTED_EXTENSIONS))
             raise HTTPException(415, f"Неподдерживаемый формат. Допустимы: {allowed}")
         try:
-            get_model_profile(model_profile)
+            profile = get_model_profile(model_profile)
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
 
         selected_language = None if language == "auto" else language.strip() or None
         prompt = initial_prompt.strip() or None
+        if profile.gigaam and prompt:
+            raise HTTPException(422, "Контекстные подсказки доступны только для Whisper Small")
+        if profile.gigaam == giga.V4:
+            selected_language = None
+        if profile.gigaam and selected_language not in {None, "ru", "en"}:
+            raise HTTPException(422, "Выберите русский, английский или автоопределение")
         job = manager.reserve(
             original_name=original_name,
             model_profile=model_profile,
             language=selected_language,
             initial_prompt=prompt,
             offline=settings.offline,
+            speaker_count=(speaker_count or 0) if diarize else None,
         )
         try:
             with job.input_path.open("wb") as destination:
@@ -153,6 +166,15 @@ def create_app(settings: Settings | None = None, manager: JobManager | None = No
         if job is None:
             raise HTTPException(404, "Задание не найдено")
         return job.public()
+
+    @app.put("/api/jobs/{job_id}/speakers")
+    def rename_speakers(job_id: str, names: dict[int, str]) -> dict:
+        try:
+            return manager.rename_speakers(job_id, names).public()
+        except KeyError as exc:
+            raise HTTPException(404, "Собеседники не найдены") from exc
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
 
     @app.post("/api/jobs/{job_id}/cancel")
     async def cancel_job(job_id: str) -> dict:

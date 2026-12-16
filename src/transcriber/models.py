@@ -13,16 +13,20 @@ from typing import Any
 from huggingface_hub import scan_cache_dir, snapshot_download
 from huggingface_hub.errors import LocalEntryNotFoundError
 
+from transcriber import gigaam_backend as giga
+
 
 @dataclass(frozen=True, slots=True)
 class ModelProfile:
     key: str
     title: str
     model_name: str
-    mlx_repository: str
-    ctranslate2_repository: str
     description: str
     size_hint: str
+    gigaam: str | None = None
+
+    def engine(self, platform_engine: str) -> str:
+        return "gigaam" if self.gigaam else platform_engine
 
 
 @dataclass(frozen=True, slots=True)
@@ -53,28 +57,24 @@ MODEL_PROFILES: dict[str, ModelProfile] = {
         key="fast",
         title="Быстро",
         model_name="Whisper Small",
-        mlx_repository="mlx-community/whisper-small-mlx",
-        ctranslate2_repository="Systran/faster-whisper-small",
-        description="Меньше памяти и быстрее обработка; подходит для черновиков.",
+        description="Для слабых компьютеров. Поддерживает подсказки для имён и терминов.",
         size_hint="~461 МБ",
     ),
     "balanced": ModelProfile(
         key="balanced",
         title="Сбалансированно",
-        model_name="Whisper Large v3 Turbo",
-        mlx_repository="mlx-community/whisper-large-v3-turbo",
-        ctranslate2_repository="mobiuslabsgmbh/faster-whisper-large-v3-turbo",
-        description="Рекомендуемый баланс скорости и качества для русской речи.",
-        size_hint="~1,6 ГБ",
+        model_name="GigaAM v4",
+        gigaam=giga.V4,
+        description="Для повседневных записей. Автоматически распознаёт русский и английский.",
+        size_hint="~492 МБ",
     ),
     "quality": ModelProfile(
         key="quality",
-        title="Максимальное качество",
-        model_name="Whisper Large v3",
-        mlx_repository="mlx-community/whisper-large-v3-mlx",
-        ctranslate2_repository="Systran/faster-whisper-large-v3",
-        description="Наиболее точный, но более медленный и требовательный режим.",
-        size_hint="~3,1 ГБ",
+        title="Повышенная точность",
+        model_name="GigaAM Multilingual v2",
+        gigaam=giga.MULTILINGUAL,
+        description="Для сложной речи и многоязычных записей. Поддерживает 21 язык.",
+        size_hint="~1,58 ГБ",
     ),
 }
 
@@ -93,6 +93,8 @@ def inference_engine(system: str | None = None, machine: str | None = None) -> s
 
 
 def engine_title(engine: str) -> str:
+    if engine == "gigaam":
+        return "GigaAM (PyTorch)"
     if engine == "mlx":
         return "MLX Whisper (Apple Metal)"
     if engine == "ctranslate2":
@@ -101,11 +103,13 @@ def engine_title(engine: str) -> str:
 
 
 def model_repository(profile: ModelProfile, engine: str | None = None) -> str:
+    if profile.gigaam:
+        return profile.gigaam
     selected_engine = engine or inference_engine()
     if selected_engine == "mlx":
-        return profile.mlx_repository
+        return "mlx-community/whisper-small-mlx"
     if selected_engine == "ctranslate2":
-        return profile.ctranslate2_repository
+        return "Systran/faster-whisper-small"
     raise ValueError(f"Неизвестный движок: {selected_engine}")
 
 
@@ -198,37 +202,19 @@ def detect_device_capabilities() -> DeviceCapabilities:
 
 
 def recommended_model_profile(engine: str, device: DeviceCapabilities) -> str:
-    if engine == "mlx":
-        if device.memory_gb >= 24:
-            return "quality"
-        if device.memory_gb >= 12:
-            return "balanced"
-        return "fast"
-    if device.gpu_memory_gb and device.gpu_memory_gb >= 10 and device.memory_gb >= 24:
+    if device.memory_gb >= 24 and (engine == "mlx" or (device.gpu_memory_gb or 0) >= 10):
         return "quality"
-    if device.gpu_acceleration and device.memory_gb >= 12:
-        return "balanced"
-    return "fast"
+    return "balanced" if device.memory_gb >= 12 else "fast"
 
 
 def _requirements(profile_key: str, engine: str) -> str:
-    if engine == "mlx":
-        return {
-            "fast": "Apple Silicon, от 8 ГБ объединённой памяти.",
-            "balanced": "Apple Silicon, от 12 ГБ; рекомендуется 16 ГБ памяти.",
-            "quality": "Apple Silicon, от 16 ГБ; рекомендуется 24 ГБ и больше.",
-        }[profile_key]
-    return {
-        "fast": "От 8 ГБ ОЗУ; работает на CPU, отдельная видеокарта не обязательна.",
-        "balanced": (
-            "От 12 ГБ ОЗУ; рекомендуется NVIDIA GPU с 4–6 ГБ видеопамяти. "
-            "На CPU будет заметно медленнее."
-        ),
-        "quality": (
-            "От 16 ГБ ОЗУ; рекомендуется 24 ГБ ОЗУ и NVIDIA GPU с 10 ГБ "
-            "видеопамяти. CPU-режим очень медленный."
-        ),
-    }[profile_key]
+    if profile_key == "fast":
+        if engine == "mlx":
+            return "Apple Silicon, от 8 ГБ объединённой памяти."
+        return "Желательно 8 ГБ ОЗУ. Работает на CPU без отдельной видеокарты."
+    memory = "12" if profile_key == "balanced" else "16"
+    accelerator = "Metal" if engine == "mlx" else "CUDA"
+    return f"Ориентир — {memory} ГБ памяти. Ускорение через {accelerator} или работа на CPU."
 
 
 def _suitability(
@@ -276,6 +262,9 @@ def default_model_cache_directory() -> Path:
 
 def find_cached_model(repository: str, cache_dir: Path) -> Path | None:
     """Return a complete local snapshot path without making a network request."""
+    if repository in giga.TOKENIZERS:
+        directory = cache_dir / repository
+        return directory if giga.cached(repository, directory) else None
     try:
         return Path(
             snapshot_download(
@@ -302,8 +291,10 @@ def model_profiles_public(
             "title": profile.title,
             "model_name": profile.model_name,
             "repository": model_repository(profile, selected_engine),
-            "engine": selected_engine,
-            "engine_title": engine_title(selected_engine),
+            "engine": profile.engine(selected_engine),
+            "supports_prompt": not profile.gigaam,
+            "auto_only": profile.gigaam == giga.V4,
+            "engine_title": engine_title(profile.engine(selected_engine)),
             "description": profile.description,
             "size_hint": profile.size_hint,
             "requirements": _requirements(profile.key, selected_engine),
@@ -339,6 +330,16 @@ def choose_default_model_profile(profiles: list[dict[str, Any]]) -> str:
 def delete_cached_model(repository: str, cache_dir: Path) -> bool:
     """Delete one managed model repository from the application's cache."""
     cache_root = cache_dir.resolve()
+    if repository in giga.TOKENIZERS:
+        directory = cache_root / repository
+        if directory.is_symlink() or not directory.exists():
+            return False
+        for filename in giga.files(repository):
+            (directory / filename).unlink(missing_ok=True)
+            (directory / f"{filename}.part").unlink(missing_ok=True)
+        if not any(directory.iterdir()):
+            directory.rmdir()
+        return True
     repository_dir = (cache_root / f"models--{repository.replace('/', '--')}").resolve()
     lock_dir = (cache_root / ".locks" / repository_dir.name).resolve()
     if repository_dir.parent != cache_root:

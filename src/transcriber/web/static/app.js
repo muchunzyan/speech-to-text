@@ -9,6 +9,9 @@ const statusTitle = document.querySelector("#status-title");
 const statusMessage = document.querySelector("#status-message");
 const progressBar = document.querySelector("#progress-bar");
 const progressTrack = document.querySelector("#progress-track");
+const progressTimes = document.querySelector("#progress-times");
+const elapsedTime = document.querySelector("#elapsed-time");
+const remainingTime = document.querySelector("#remaining-time");
 const progressLabel = document.querySelector("#progress-label");
 const errorMessage = document.querySelector("#error-message");
 const resultPanel = document.querySelector("#result-panel");
@@ -41,13 +44,41 @@ const languagePickerTitle = document.querySelector("#language-picker-title");
 let activeJobId = null;
 let modelStatuses = new Map();
 
+const diarize = form.elements.diarize;
+const countInput = form.elements.speaker_count;
+const stepper = document.querySelector("#stepper");
+const [decrease, increase] = stepper.querySelectorAll("button");
+
+function updateSpeakerOptions() {
+  const manual = diarize.checked && form.elements.count_mode.value === "manual";
+  const locked = diarize.disabled;
+  document.querySelector("#speaker-options").classList.toggle("hidden", !diarize.checked);
+  stepper.classList.toggle("hidden", !manual);
+  document.querySelector("#count-title").textContent = manual
+    ? `Количество собеседников (${countInput.min}–${countInput.max})` : "Количество собеседников";
+  countInput.disabled = locked || !manual;
+  decrease.disabled = countInput.disabled || countInput.valueAsNumber <= Number(countInput.min);
+  increase.disabled = countInput.disabled || countInput.valueAsNumber >= Number(countInput.max);
+  document.querySelector("#count-range").classList.toggle("hidden", !manual || countInput.validity.valid);
+}
+
+diarize.addEventListener("change", updateSpeakerOptions);
+document.querySelector(".count-mode").addEventListener("change", updateSpeakerOptions);
+countInput.addEventListener("input", updateSpeakerOptions);
+decrease.addEventListener("click", () => { countInput.stepDown(); updateSpeakerOptions(); });
+increase.addEventListener("click", () => { countInput.stepUp(); updateSpeakerOptions(); });
+updateSpeakerOptions();
+
 const stageTitles = {
+  speaker_download: "Загрузка модуля диаризации",
+  diarizing: "Разделение по собеседникам",
   uploading: "Загрузка файла",
   queued: "В очереди",
   preparing: "Подготовка аудио",
   downloading_model: "Скачивание модели",
   loading_model: "Загрузка модели в память",
   transcribing: "Распознавание речи",
+  detecting_speech: "Поиск речи",
   exporting: "Сохранение результата",
   completed: "Готово",
   failed: "Ошибка",
@@ -64,7 +95,8 @@ function setFormLocked(locked) {
   submitButton.disabled = locked;
   deleteModelButton.disabled = locked;
   modelPickerButton.disabled = locked;
-  languagePickerButton.disabled = locked;
+  updateModelControls(locked);
+  updateSpeakerOptions();
   modelPickerMenu.querySelectorAll("button").forEach((button) => {
     button.disabled = locked;
   });
@@ -84,9 +116,27 @@ function createBadge(text, className = "") {
   return badge;
 }
 
+function updateModelControls(locked) {
+  const model = modelStatuses.get(modelInput.value);
+  if (!model) {
+    languagePickerButton.disabled = locked;
+    return;
+  }
+  const prompt = form.elements.initial_prompt;
+  prompt.closest(".prompt-field").classList.toggle("hidden", !model.supports_prompt);
+  prompt.disabled = locked || !model.supports_prompt;
+  languagePickerButton.disabled = locked || model.auto_only;
+  document.querySelector("#language-hint").textContent = model.auto_only
+    ? "Русский и английский" : "Исходная речь";
+  languagePickerTitle.textContent = model.auto_only
+    ? "Автоматически"
+    : languagePickerMenu.querySelector(`[data-value="${languageInput.value}"]`).textContent;
+}
+
 function updateModelDescription() {
   const model = modelStatuses.get(modelInput.value);
   if (!model) return;
+  updateModelControls(submitButton.disabled);
   modelPickerTitle.textContent = model.title;
   modelPickerName.textContent = model.model_name;
   modelPickerBadges.replaceChildren();
@@ -99,8 +149,8 @@ function updateModelDescription() {
   modelDescription.textContent = model?.description || "";
   modelRequirements.textContent = model.requirements;
   modelAdvice.textContent = model?.suitability_message || "";
-  modelAdvice.className = `model-advice ${model?.suitability || ""}`;
-  modelSize.textContent = `Модель ${model.size_hint}`;
+  modelAdvice.className = model.suitability === "demanding" ? "model-advice demanding" : "hidden";
+  modelSize.textContent = `${model.downloaded ? "На диске" : "Загрузка"} ${model.size_hint}`;
   modelEngine.textContent = model.engine_title;
   deleteModelButton.classList.toggle("hidden", !model?.downloaded);
   modelPickerMenu.querySelectorAll(".model-option").forEach((option) => {
@@ -213,6 +263,7 @@ async function refreshModelStatuses() {
 
 function showSelectedFile(file) {
   if (!file) return;
+  dropZone.classList.add("has-file");
   fileTitle.textContent = file.name;
   fileSubtitle.textContent = `${(file.size / 1024 / 1024).toFixed(1)} МБ`;
 }
@@ -322,13 +373,31 @@ dropZone.addEventListener("drop", (event) => {
   }
 });
 
-function updateProgress(percent, title, message, indeterminate = false) {
+function formatClock(seconds) {
+  const total = Math.floor(seconds);
+  const parts = [Math.floor(total / 60) % 60, total % 60];
+  if (total >= 3600) parts.unshift(Math.floor(total / 3600));
+  return parts.map((value) => String(value).padStart(2, "0")).join(":");
+}
+
+function updateProgress(percent, title, message, job = null) {
   const safePercent = Math.max(0, Math.min(100, percent || 0));
   progressBar.style.width = `${safePercent}%`;
-  progressTrack.classList.toggle("indeterminate", indeterminate);
-  progressLabel.textContent = indeterminate ? "идёт…" : `${safePercent}%`;
+  progressTrack.setAttribute("aria-valuenow", safePercent);
+  progressLabel.textContent = `${safePercent}%`;
   statusTitle.textContent = title;
   statusMessage.textContent = message || "";
+  const running = job?.status === "processing" && job.elapsed_seconds != null;
+  progressTimes.classList.toggle("hidden", !running);
+  if (!running) return;
+  elapsedTime.textContent = formatClock(job.elapsed_seconds);
+  if (job.estimated_remaining_seconds != null) {
+    remainingTime.textContent = `Осталось ≈ ${formatClock(job.estimated_remaining_seconds)}`;
+  } else if (safePercent >= 99) {
+    remainingTime.textContent = "Завершаем…";
+  } else {
+    remainingTime.textContent = "Рассчитываем оставшееся время…";
+  }
 }
 
 function finishInteraction(buttonText) {
@@ -357,9 +426,56 @@ function formatDuration(seconds) {
   return parts.join(" ");
 }
 
+const speakerNames = document.querySelector("#speaker-names");
+const speakerFields = document.querySelector("#speaker-fields");
+const nameStatus = speakerNames.querySelector("small");
+
+speakerNames.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const button = speakerNames.querySelector("button");
+  const jobId = speakerNames.dataset.job;
+  button.disabled = true;
+  nameStatus.textContent = "Сохраняем…";
+  try {
+    const response = await fetch(`/api/jobs/${jobId}/speakers`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(Object.fromEntries(new FormData(speakerNames))),
+    });
+    const data = await response.json();
+    if (jobId !== speakerNames.dataset.job) return;
+    if (!response.ok) throw new Error(data.detail || "Не удалось обновить имена");
+    resultText.value = data.text;
+    nameStatus.textContent = "Текст и файлы обновлены";
+  } catch (error) {
+    nameStatus.textContent = error.message;
+  } finally {
+    button.disabled = false;
+  }
+});
+
 function renderResult(job) {
+  speakerNames.dataset.job = job.id;
+  nameStatus.textContent = "";
+  speakerFields.replaceChildren();
+  const speakers = Object.entries(job.speakers || {});
+  speakerNames.classList.toggle("hidden", speakers.length === 0);
+  for (const [id, name] of speakers) {
+    const label = document.createElement("label");
+    label.textContent = `Собеседник ${id}`;
+    const field = document.createElement("input");
+    field.name = id;
+    field.value = name;
+    field.maxLength = 80;
+    field.required = true;
+    label.appendChild(field);
+    speakerFields.appendChild(label);
+  }
   resultText.value = job.text || "";
   resultDuration.textContent = `Обработка заняла ${formatDuration(job.elapsed_seconds)}`;
+  if (job.diarize && speakers.length === 0) {
+    resultDuration.textContent += ". Не удалось выделить голоса. Текст сохранён без меток.";
+  }
   downloads.replaceChildren();
   const labels = { txt: "TXT", md: "Markdown", json: "JSON", srt: "SRT" };
   Object.entries(job.downloads || {}).forEach(([kind, url]) => {
@@ -382,7 +498,7 @@ async function pollJob(jobId) {
       job.progress,
       stageTitles[job.stage] || "Обработка",
       job.message,
-      Boolean(job.indeterminate),
+      job,
     );
     cancelButton.classList.toggle("hidden", !job.can_cancel);
     if (job.status === "completed") {
@@ -415,6 +531,8 @@ form.addEventListener("submit", (event) => {
     if (!confirmed) return;
   }
   const formData = new FormData(form);
+  formData.delete("count_mode");
+  if (selectedModel?.auto_only) formData.set("language", "auto");
   setFormLocked(true);
   submitButton.textContent = "Загружаем…";
   statusPanel.classList.remove("hidden");
@@ -449,7 +567,7 @@ form.addEventListener("submit", (event) => {
 cancelButton.addEventListener("click", async () => {
   if (!activeJobId) return;
   cancelButton.disabled = true;
-  updateProgress(40, "Отмена", "Останавливаем обработку…", true);
+  updateProgress(Number(progressTrack.getAttribute("aria-valuenow")), "Отмена", "Останавливаем обработку…");
   try {
     const response = await fetch(`/api/jobs/${activeJobId}/cancel`, { method: "POST" });
     if (!response.ok) throw new Error("Не удалось отменить задание");
