@@ -25,6 +25,11 @@ def normalize_segments(raw_segments: list[dict[str, Any]] | None) -> list[dict[s
                 "start": float(raw.get("start", 0.0)),
                 "end": float(raw.get("end", raw.get("start", 0.0))),
                 "text": text,
+                **(
+                    {"speaker": raw["speaker"], "speaker_id": raw["speaker_id"]}
+                    if "speaker" in raw
+                    else {}
+                ),
             }
         )
     return segments
@@ -70,9 +75,7 @@ def write_exports(
         "text": clean_text,
         "segments": segments,
     }
-    json_path.write_text(
-        json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
-    )
+    json_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
     srt_blocks = []
     for index, segment in enumerate(segments, start=1):
@@ -81,10 +84,9 @@ def write_exports(
                 [
                     str(index),
                     f"{_timestamp(segment['start'])} --> {_timestamp(segment['end'])}",
-                    segment["text"],
+                    (f"{segment['speaker']}: " if "speaker" in segment else "") + segment["text"],
                 ]
             )
         )
     srt_path.write_text("\n\n".join(srt_blocks) + ("\n" if srt_blocks else ""), encoding="utf-8")
     return {"txt": txt_path, "md": md_path, "json": json_path, "srt": srt_path}
-

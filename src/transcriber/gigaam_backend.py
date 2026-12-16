@@ -104,7 +104,9 @@ def _load_asr(directory: Path, device: str) -> Any:
     return model.eval().to(device)
 
 
-def transcribe(audio: str, directory: Path, language: str | None, events: Any) -> dict[str, Any]:
+def transcribe(
+    audio: str, directory: Path, language: str | None, events: Any, word_timestamps: bool = False
+) -> dict[str, Any]:
     import torch
 
     name = directory.name
@@ -123,6 +125,7 @@ def transcribe(audio: str, directory: Path, language: str | None, events: Any) -
             audio,
             vad_model_path=str(directory / "vad.ckpt"),
             language=language,
+            word_timestamps=word_timestamps,
             fr_batch_size=1,
             vad_batch_size=4,
         )["e2e"]
@@ -142,6 +145,16 @@ def transcribe(audio: str, directory: Path, language: str | None, events: Any) -
         "text": result.text,
         "language": language,
         "segments": [
-            {"start": item.start, "end": item.end, "text": item.text} for item in result.segments
+            {
+                "start": item.start,
+                "end": item.end,
+                "text": item.text,
+                "words": [
+                    {"word": w.text, "start": w.start, "end": w.end} for w in (item.words or [])
+                ]
+                if word_timestamps
+                else [],
+            }
+            for item in result.segments
         ],
     }

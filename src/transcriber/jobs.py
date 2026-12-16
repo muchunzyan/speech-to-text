@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import queue
 import shutil
 import tempfile
@@ -11,6 +12,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Protocol
 
+from transcriber.diarization import dialogue
+from transcriber.exporters import write_exports
 from transcriber.models import default_model_cache_directory
 from transcriber.transcription import (
     LocalTranscriber,
@@ -35,6 +38,8 @@ class Job:
     initial_prompt: str | None
     offline: bool
     model_cache_dir: Path
+    speaker_count: int | None = None
+    speakers: dict[int, str] = field(default_factory=dict)
     status: str = "uploading"
     stage: str = "uploading"
     progress: int = 0
@@ -49,9 +54,7 @@ class Job:
     created_at: str = field(default_factory=lambda: datetime.now(UTC).isoformat())
 
     def public(self) -> dict[str, Any]:
-        downloads = {
-            kind: f"/api/jobs/{self.id}/download/{kind}" for kind in self.result_files
-        }
+        downloads = {kind: f"/api/jobs/{self.id}/download/{kind}" for kind in self.result_files}
         elapsed_seconds = None
         if self.started_monotonic is not None and self.finished_monotonic is not None:
             elapsed_seconds = round(self.finished_monotonic - self.started_monotonic, 1)
@@ -63,14 +66,19 @@ class Job:
             "progress": self.progress,
             "message": self.message,
             "text": self.text,
+            "speakers": self.speakers,
+            "diarize": self.speaker_count is not None,
             "language": self.detected_language,
             "error": self.error,
             "downloads": downloads,
             "can_cancel": self.status in {"queued", "processing", "cancelling"},
-            "indeterminate": self.stage in {
+            "indeterminate": self.stage
+            in {
                 "downloading_model",
                 "loading_model",
                 "transcribing",
+                "speaker_download",
+                "diarizing",
                 "cancelling",
             },
             "elapsed_seconds": elapsed_seconds,
@@ -119,6 +127,7 @@ class JobManager:
         language: str | None,
         initial_prompt: str | None,
         offline: bool,
+        speaker_count: int | None = None,
     ) -> Job:
         job_id = uuid.uuid4().hex
         job_dir = self.root / job_id
@@ -134,11 +143,41 @@ class JobManager:
             language=language,
             initial_prompt=initial_prompt,
             offline=offline,
+            speaker_count=speaker_count,
             model_cache_dir=self.models_dir,
         )
         with self._jobs_lock:
             self._jobs[job_id] = job
         return job
+
+    def rename_speakers(self, job_id: str, names: dict[int, str]) -> Job:
+        with self._jobs_lock:
+            job = self._jobs.get(job_id)
+            if job is None or job.status != "completed" or not job.speakers:
+                raise KeyError(job_id)
+            names = {key: value.strip() for key, value in names.items()}
+            if names.keys() != job.speakers.keys() or any(
+                not value or len(value) > 80 or not value.isprintable() for value in names.values()
+            ):
+                raise ValueError("Укажите для каждого собеседника имя до 80 символов")
+            data = json.loads(job.result_files["json"].read_text(encoding="utf-8"))
+            for segment in data["segments"]:
+                segment["speaker"] = names[segment["speaker_id"]]
+            text = dialogue(data["segments"])
+            with tempfile.TemporaryDirectory(dir=job.output_dir) as tmp:
+                files = write_exports(
+                    Path(tmp),
+                    job.original_name,
+                    data["model"],
+                    job.detected_language,
+                    text,
+                    data["segments"],
+                )
+                for kind, file in files.items():
+                    file.replace(job.result_files[kind])
+            job.text = text
+            job.speakers = names
+            return job
 
     def enqueue(self, job_id: str) -> None:
         with self._jobs_lock:
@@ -222,6 +261,7 @@ class JobManager:
                     language=job.language,
                     initial_prompt=job.initial_prompt,
                     offline=job.offline,
+                    speaker_count=job.speaker_count,
                     is_cancelled=job.cancel_event.is_set,
                     model_cache_dir=job.model_cache_dir,
                 )
@@ -238,6 +278,9 @@ class JobManager:
                     job.progress = 100
                     job.message = "Транскрипция завершена"
                     job.text = result.text
+                    job.speakers = {
+                        s["speaker_id"]: s["speaker"] for s in result.segments if "speaker" in s
+                    }
                     job.detected_language = result.language
                     job.result_files = result.files
                 job.input_path.unlink(missing_ok=True)
@@ -258,4 +301,3 @@ class JobManager:
                     job.error = str(exc)
             finally:
                 self._queue.task_done()
-

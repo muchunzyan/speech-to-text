@@ -121,6 +121,28 @@
               placeholder="Например: проект Atlas; имена: Михаил, Анна; термины: FastAPI, MLX Whisper"></textarea>
           </label>
 
+          <div class="speaker-settings">
+            <label class="speaker-toggle">
+              <input type="checkbox" name="diarize" id="diarize">
+              Разделять по собеседникам
+            </label>
+            <div class="hidden" id="speaker-options">
+              <label>Количество собеседников
+                <select name="speaker_count">
+                  <option value="0">Определить автоматически</option>
+                  {% for number in range(1, 33) %}
+                  <option value="{{ number }}">{{ number }}</option>
+                  {% endfor %}
+                </select>
+              </label>
+              <small class="field-help">
+                {% if offline %}Модуль должен быть скачан заранее.
+                {% else %}При первом использовании скачается около 47 МБ без регистрации.{% endif %}
+                Обработка займёт больше времени. Имена можно задать после расшифровки.
+              </small>
+            </div>
+          </div>
+
           <button class="primary-button" id="submit-button" type="submit">
             Начать транскрибацию
           </button>
@@ -152,6 +174,11 @@
           <button class="secondary-button" id="copy-button" type="button">Копировать</button>
         </div>
         <p class="result-duration" id="result-duration"></p>
+        <form class="hidden" id="speaker-names">
+          <div id="speaker-fields"></div>
+          <button class="secondary-button" type="submit">Применить имена</button>
+          <small role="status"></small>
+        </form>
         <textarea id="result-text" readonly aria-label="Результат транскрибации"></textarea>
         <div class="downloads" id="downloads"></div>
       </section>

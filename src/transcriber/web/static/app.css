@@ -192,3 +192,15 @@ footer { color: #686f79; text-align: center; font-size: .78rem; line-height: 1.5
   .model-overview-content > div + div { border-left: 0; border-top: 1px solid #292e36; padding: 14px 0 0; }
 }
 
+
+.speaker-settings, #speaker-names { margin: 18px 0; font-size: .88rem; }
+.speaker-toggle { display: flex; align-items: center; gap: 9px; font-weight: 650; cursor: pointer; }
+.speaker-toggle input { width: 17px; height: 17px; margin: 0; accent-color: var(--accent); }
+#speaker-options { margin-top: 12px; }
+#speaker-options select, #speaker-fields input {
+  display: block; width: 100%; padding: 10px 12px; margin: 6px 0 12px;
+  color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 9px;
+  font: inherit;
+}
+#speaker-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 8px; }
+#speaker-names small { color: var(--muted); margin-left: 8px; }

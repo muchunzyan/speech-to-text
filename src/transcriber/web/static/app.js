@@ -41,7 +41,16 @@ const languagePickerTitle = document.querySelector("#language-picker-title");
 let activeJobId = null;
 let modelStatuses = new Map();
 
+const diarize = form.elements.diarize;
+function updateSpeakerOptions() {
+  document.querySelector("#speaker-options").classList.toggle("hidden", !diarize.checked);
+}
+diarize.addEventListener("change", updateSpeakerOptions);
+updateSpeakerOptions();
+
 const stageTitles = {
+  speaker_download: "Загрузка модуля диаризации",
+  diarizing: "Разделение по собеседникам",
   uploading: "Загрузка файла",
   queued: "В очереди",
   preparing: "Подготовка аудио",
@@ -373,9 +382,56 @@ function formatDuration(seconds) {
   return parts.join(" ");
 }
 
+const speakerNames = document.querySelector("#speaker-names");
+const speakerFields = document.querySelector("#speaker-fields");
+const nameStatus = speakerNames.querySelector("small");
+
+speakerNames.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const button = speakerNames.querySelector("button");
+  const jobId = speakerNames.dataset.job;
+  button.disabled = true;
+  nameStatus.textContent = "Сохраняем…";
+  try {
+    const response = await fetch(`/api/jobs/${jobId}/speakers`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(Object.fromEntries(new FormData(speakerNames))),
+    });
+    const data = await response.json();
+    if (jobId !== speakerNames.dataset.job) return;
+    if (!response.ok) throw new Error(data.detail || "Не удалось обновить имена");
+    resultText.value = data.text;
+    nameStatus.textContent = "Текст и файлы обновлены";
+  } catch (error) {
+    nameStatus.textContent = error.message;
+  } finally {
+    button.disabled = false;
+  }
+});
+
 function renderResult(job) {
+  speakerNames.dataset.job = job.id;
+  nameStatus.textContent = "";
+  speakerFields.replaceChildren();
+  const speakers = Object.entries(job.speakers || {});
+  speakerNames.classList.toggle("hidden", speakers.length === 0);
+  for (const [id, name] of speakers) {
+    const label = document.createElement("label");
+    label.textContent = `Собеседник ${id}`;
+    const field = document.createElement("input");
+    field.name = id;
+    field.value = name;
+    field.maxLength = 80;
+    field.required = true;
+    label.appendChild(field);
+    speakerFields.appendChild(label);
+  }
   resultText.value = job.text || "";
   resultDuration.textContent = `Обработка заняла ${formatDuration(job.elapsed_seconds)}`;
+  if (job.diarize && speakers.length === 0) {
+    resultDuration.textContent += ". Не удалось выделить голоса. Текст сохранён без меток.";
+  }
   downloads.replaceChildren();
   const labels = { txt: "TXT", md: "Markdown", json: "JSON", srt: "SRT" };
   Object.entries(job.downloads || {}).forEach(([kind, url]) => {

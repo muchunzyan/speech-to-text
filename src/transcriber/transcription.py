@@ -14,6 +14,7 @@ from typing import Any
 from huggingface_hub import snapshot_download
 from tqdm.auto import tqdm
 
+from transcriber import diarization
 from transcriber import gigaam_backend as giga
 from transcriber.exporters import normalize_segments, write_exports
 from transcriber.media import extract_audio
@@ -51,6 +52,7 @@ class TranscriptionRequest:
     language: str | None = "ru"
     initial_prompt: str | None = None
     offline: bool = False
+    speaker_count: int | None = None  # None disables diarization, zero selects automatic counting.
     is_cancelled: CancelCallback | None = None
     model_cache_dir: Path = field(default_factory=default_model_cache_directory)
 
@@ -88,28 +90,58 @@ def _transcribe_in_child(
     initial_prompt: str | None,
     engine: str,
     result_queue: Any,
+    speaker_count: int | None = None,
+    cache: Path | None = None,
+    offline: bool = False,
 ) -> None:
     """Run inference in a child process so an active job can be cancelled."""
     try:
+        turns = []
+        if speaker_count is not None:
+            assert cache is not None
+            if not diarization.ready(cache):
+                result_queue.put({"event": "speaker_download"})
+            directory = diarization.prepare(cache, offline)
+            result_queue.put({"event": "diarizing"})
+            turns = diarization.detect(audio_path, directory, speaker_count)
+            result_queue.put({"event": "asr"})
         if engine == "gigaam":
-            raw_result = giga.transcribe(audio_path, Path(model_path), language, result_queue)
+            raw_result = giga.transcribe(
+                audio_path, Path(model_path), language, result_queue, word_timestamps=bool(turns)
+            )
         elif engine == "mlx":
             raw_result = _transcribe_with_mlx(
-                audio_path, model_path, language, initial_prompt, result_queue
+                audio_path,
+                model_path,
+                language,
+                initial_prompt,
+                result_queue,
+                word_timestamps=bool(turns),
             )
         elif engine == "ctranslate2":
             raw_result = _transcribe_with_faster_whisper(
-                audio_path, model_path, language, initial_prompt, result_queue
+                audio_path,
+                model_path,
+                language,
+                initial_prompt,
+                result_queue,
+                word_timestamps=bool(turns),
             )
         else:
             raise RuntimeError(f"Неизвестный движок распознавания: {engine}")
+        segments = raw_result.get("segments") or []
+        if turns:
+            segments = diarization.assign(segments, turns)
+        segments = normalize_segments(segments)
+        if turns and segments:
+            raw_result["text"] = diarization.dialogue(segments)
         result_queue.put(
             {
                 "event": "result",
                 "ok": True,
                 "text": str(raw_result.get("text", "")).strip(),
                 "language": raw_result.get("language", language),
-                "segments": normalize_segments(raw_result.get("segments")),
+                "segments": segments,
             }
         )
     except Exception as exc:
@@ -122,6 +154,7 @@ def _transcribe_with_mlx(
     language: str | None,
     initial_prompt: str | None,
     result_queue: Any,
+    word_timestamps: bool = False,
 ) -> dict[str, Any]:
     import mlx.core as mx
     import mlx_whisper
@@ -137,6 +170,8 @@ def _transcribe_with_mlx(
         "verbose": None,
         **WHISPER_DECODING_OPTIONS,
     }
+    if word_timestamps:
+        kwargs["word_timestamps"] = True
     if language:
         kwargs["language"] = language
     if initial_prompt:
@@ -150,6 +185,7 @@ def _transcribe_with_faster_whisper(
     language: str | None,
     initial_prompt: str | None,
     result_queue: Any,
+    word_timestamps: bool = False,
 ) -> dict[str, Any]:
     import ctranslate2
     from faster_whisper import WhisperModel
@@ -171,6 +207,8 @@ def _transcribe_with_faster_whisper(
         "condition_on_previous_text": WHISPER_DECODING_OPTIONS["condition_on_previous_text"],
         "compression_ratio_threshold": WHISPER_DECODING_OPTIONS["compression_ratio_threshold"],
     }
+    if word_timestamps:
+        kwargs["word_timestamps"] = True
     if language:
         kwargs["language"] = language
     if initial_prompt:
@@ -181,6 +219,11 @@ def _transcribe_with_faster_whisper(
             "start": segment.start,
             "end": segment.end,
             "text": segment.text,
+            "words": [
+                {"word": w.word, "start": w.start, "end": w.end} for w in (segment.words or [])
+            ]
+            if word_timestamps
+            else [],
         }
         for segment in segment_iterator
     ]
@@ -355,7 +398,7 @@ class LocalTranscriber:
     ) -> dict[str, Any]:
         context = multiprocessing.get_context("spawn")
         engine = get_model_profile(request.model_profile).engine(inference_engine())
-        result_queue = context.Queue(maxsize=3)
+        result_queue = context.Queue(maxsize=8)
         process = context.Process(
             target=_transcribe_in_child,
             args=(
@@ -365,6 +408,9 @@ class LocalTranscriber:
                 request.initial_prompt,
                 engine,
                 result_queue,
+                request.speaker_count,
+                request.model_cache_dir,
+                request.offline,
             ),
             name=f"{engine}-inference",
         )
@@ -372,6 +418,7 @@ class LocalTranscriber:
         started_at = time.monotonic()
         inference_started_at: float | None = None
         device_label: str | None = None
+        speaker_stage = None
         payload: dict[str, Any] | None = None
         try:
             while process.is_alive():
@@ -383,7 +430,12 @@ class LocalTranscriber:
                     raise TranscriptionCancelled("Транскрипция отменена")
                 try:
                     event = result_queue.get_nowait()
-                    if event.get("event") == "model_loaded":
+                    if event["event"] in {"speaker_download", "diarizing"}:
+                        speaker_stage = event["event"]
+                    elif event["event"] == "asr":
+                        speaker_stage = None
+                        started_at = time.monotonic()
+                    elif event.get("event") == "model_loaded":
                         inference_started_at = time.monotonic()
                         if event.get("device") == "cuda":
                             device_label = "GPU"
@@ -395,7 +447,14 @@ class LocalTranscriber:
                         payload = event
                 except queue.Empty:
                     pass
-                if inference_started_at is None:
+                if speaker_stage:
+                    message = (
+                        "Скачиваем модуль диаризации (~47 МБ)"
+                        if speaker_stage == "speaker_download"
+                        else "Определяем, кто и когда говорит"
+                    )
+                    progress(speaker_stage, 30, message)
+                elif inference_started_at is None:
                     elapsed = _format_elapsed(time.monotonic() - started_at)
                     progress(
                         "loading_model",

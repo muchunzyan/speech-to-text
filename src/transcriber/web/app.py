@@ -113,6 +113,8 @@ def create_app(settings: Settings | None = None, manager: JobManager | None = No
         model_profile: Annotated[str, Form()] = "balanced",
         language: Annotated[str, Form()] = "ru",
         initial_prompt: Annotated[str, Form()] = "",
+        diarize: Annotated[bool, Form()] = False,
+        speaker_count: Annotated[int, Form(ge=0, le=32)] = 0,
     ) -> dict:
         original_name = Path(file.filename or "media").name
         suffix = Path(original_name).suffix.lower()
@@ -138,6 +140,7 @@ def create_app(settings: Settings | None = None, manager: JobManager | None = No
             language=selected_language,
             initial_prompt=prompt,
             offline=settings.offline,
+            speaker_count=speaker_count if diarize else None,
         )
         try:
             with job.input_path.open("wb") as destination:
@@ -157,6 +160,15 @@ def create_app(settings: Settings | None = None, manager: JobManager | None = No
         if job is None:
             raise HTTPException(404, "Задание не найдено")
         return job.public()
+
+    @app.put("/api/jobs/{job_id}/speakers")
+    def rename_speakers(job_id: str, names: dict[int, str]) -> dict:
+        try:
+            return manager.rename_speakers(job_id, names).public()
+        except KeyError as exc:
+            raise HTTPException(404, "Собеседники не найдены") from exc
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
 
     @app.post("/api/jobs/{job_id}/cancel")
     async def cancel_job(job_id: str) -> dict:

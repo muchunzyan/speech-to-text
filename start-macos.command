@@ -13,7 +13,7 @@ if [[ -x /opt/homebrew/bin/brew ]]; then
 fi
 
 if [[ ! -x "$transcriber" ]] || ! "$project_root/.venv/bin/python" -c \
-  'import importlib.util, sys; sys.exit(importlib.util.find_spec("gigaam") is None)'; then
+  'import importlib.util, sys; sys.exit(importlib.util.find_spec("gigaam") is None or importlib.util.find_spec("sherpa_onnx") is None)'; then
   echo "First launch: preparing Local Transcriber..."
   bash "$project_root/scripts/setup-macos.sh"
 fi
