@@ -9,6 +9,9 @@ const statusTitle = document.querySelector("#status-title");
 const statusMessage = document.querySelector("#status-message");
 const progressBar = document.querySelector("#progress-bar");
 const progressTrack = document.querySelector("#progress-track");
+const progressTimes = document.querySelector("#progress-times");
+const elapsedTime = document.querySelector("#elapsed-time");
+const remainingTime = document.querySelector("#remaining-time");
 const progressLabel = document.querySelector("#progress-label");
 const errorMessage = document.querySelector("#error-message");
 const resultPanel = document.querySelector("#result-panel");
@@ -75,6 +78,7 @@ const stageTitles = {
   downloading_model: "Скачивание модели",
   loading_model: "Загрузка модели в память",
   transcribing: "Распознавание речи",
+  detecting_speech: "Поиск речи",
   exporting: "Сохранение результата",
   completed: "Готово",
   failed: "Ошибка",
@@ -369,13 +373,31 @@ dropZone.addEventListener("drop", (event) => {
   }
 });
 
-function updateProgress(percent, title, message, indeterminate = false) {
+function formatClock(seconds) {
+  const total = Math.floor(seconds);
+  const parts = [Math.floor(total / 60) % 60, total % 60];
+  if (total >= 3600) parts.unshift(Math.floor(total / 3600));
+  return parts.map((value) => String(value).padStart(2, "0")).join(":");
+}
+
+function updateProgress(percent, title, message, job = null) {
   const safePercent = Math.max(0, Math.min(100, percent || 0));
   progressBar.style.width = `${safePercent}%`;
-  progressTrack.classList.toggle("indeterminate", indeterminate);
-  progressLabel.textContent = indeterminate ? "идёт…" : `${safePercent}%`;
+  progressTrack.setAttribute("aria-valuenow", safePercent);
+  progressLabel.textContent = `${safePercent}%`;
   statusTitle.textContent = title;
   statusMessage.textContent = message || "";
+  const running = job?.status === "processing" && job.elapsed_seconds != null;
+  progressTimes.classList.toggle("hidden", !running);
+  if (!running) return;
+  elapsedTime.textContent = formatClock(job.elapsed_seconds);
+  if (job.estimated_remaining_seconds != null) {
+    remainingTime.textContent = `Осталось ≈ ${formatClock(job.estimated_remaining_seconds)}`;
+  } else if (safePercent >= 99) {
+    remainingTime.textContent = "Завершаем…";
+  } else {
+    remainingTime.textContent = "Рассчитываем оставшееся время…";
+  }
 }
 
 function finishInteraction(buttonText) {
@@ -476,7 +498,7 @@ async function pollJob(jobId) {
       job.progress,
       stageTitles[job.stage] || "Обработка",
       job.message,
-      Boolean(job.indeterminate),
+      job,
     );
     cancelButton.classList.toggle("hidden", !job.can_cancel);
     if (job.status === "completed") {
@@ -545,7 +567,7 @@ form.addEventListener("submit", (event) => {
 cancelButton.addEventListener("click", async () => {
   if (!activeJobId) return;
   cancelButton.disabled = true;
-  updateProgress(40, "Отмена", "Останавливаем обработку…", true);
+  updateProgress(Number(progressTrack.getAttribute("aria-valuenow")), "Отмена", "Останавливаем обработку…");
   try {
     const response = await fetch(`/api/jobs/${activeJobId}/cancel`, { method: "POST" });
     if (!response.ok) throw new Error("Не удалось отменить задание");

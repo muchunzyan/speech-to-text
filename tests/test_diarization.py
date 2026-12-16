@@ -56,7 +56,7 @@ def test_child_only_runs_diarization_when_requested(tmp_path, monkeypatch, engin
     monkeypatch.setattr(transcription, "_transcribe_with_mlx", asr)
     monkeypatch.setattr(transcription, "_transcribe_with_faster_whisper", asr)
     monkeypatch.setattr(diarization, "ready", lambda cache: True)
-    monkeypatch.setattr(diarization, "detect", lambda a, p, n: calls.append(n) or TURNS)
+    monkeypatch.setattr(diarization, "detect", lambda a, p, n, callback: calls.append(n) or TURNS)
     events = Queue()
     transcription._transcribe_in_child(
         "audio.wav", "model", "ru", None, engine, events, count, tmp_path, True

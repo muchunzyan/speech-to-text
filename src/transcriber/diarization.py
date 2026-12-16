@@ -7,6 +7,7 @@ import shutil
 import tarfile
 import tempfile
 import urllib.request
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -75,7 +76,9 @@ def prepare(cache: Path, offline: bool) -> Path:
     return directory
 
 
-def detect(audio: str, directory: Path, count: int) -> list[tuple[float, float, int]]:
+def detect(
+    audio: str, directory: Path, count: int, callback: Callable[[int, int], int] | None = None
+) -> list[tuple[float, float, int]]:
     import sherpa_onnx as sherpa
     import soundfile
 
@@ -94,7 +97,7 @@ def detect(audio: str, directory: Path, count: int) -> list[tuple[float, float, 
     samples, rate = soundfile.read(audio, dtype="float32")
     if rate != detector.sample_rate or samples.ndim != 1:
         raise ValueError("Для диаризации нужен монофайл 16 кГц")
-    turns = detector.process(samples).sort_by_start_time()
+    turns = detector.process(samples, callback=callback).sort_by_start_time()
     return [(turn.start, turn.end, turn.speaker) for turn in turns]
 
 

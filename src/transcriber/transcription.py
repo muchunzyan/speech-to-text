@@ -25,8 +25,9 @@ from transcriber.models import (
     inference_engine,
     model_repository,
 )
+from transcriber.progress import AudioProgress, mlx_frames
 
-ProgressCallback = Callable[[str, int, str], None]
+ProgressCallback = Callable[[str, float, str], None]
 CancelCallback = Callable[[], bool]
 
 # Long recordings are decoded in ~30-second windows. Reusing the previous window as a prompt can
@@ -103,7 +104,12 @@ def _transcribe_in_child(
                 result_queue.put({"event": "speaker_download"})
             directory = diarization.prepare(cache, offline)
             result_queue.put({"event": "diarizing"})
-            turns = diarization.detect(audio_path, directory, speaker_count)
+            turns = diarization.detect(
+                audio_path,
+                directory,
+                speaker_count,
+                AudioProgress(result_queue, "speaker_progress"),
+            )
             result_queue.put({"event": "asr"})
         if engine == "gigaam":
             raw_result = giga.transcribe(
@@ -176,7 +182,8 @@ def _transcribe_with_mlx(
         kwargs["language"] = language
     if initial_prompt:
         kwargs["initial_prompt"] = initial_prompt
-    return mlx_whisper.transcribe(audio_path, **kwargs)
+    with mlx_frames(result_queue):
+        return mlx_whisper.transcribe(audio_path, **kwargs)
 
 
 def _transcribe_with_faster_whisper(
@@ -214,19 +221,22 @@ def _transcribe_with_faster_whisper(
     if initial_prompt:
         kwargs["initial_prompt"] = initial_prompt
     segment_iterator, info = model.transcribe(audio_path, **kwargs)
-    segments = [
-        {
-            "start": segment.start,
-            "end": segment.end,
-            "text": segment.text,
-            "words": [
-                {"word": w.word, "start": w.start, "end": w.end} for w in (segment.words or [])
-            ]
-            if word_timestamps
-            else [],
-        }
-        for segment in segment_iterator
-    ]
+    report = AudioProgress(result_queue)
+    segments = []
+    for segment in segment_iterator:
+        segments.append(
+            {
+                "start": segment.start,
+                "end": segment.end,
+                "text": segment.text,
+                "words": [
+                    {"word": w.word, "start": w.start, "end": w.end} for w in (segment.words or [])
+                ]
+                if word_timestamps
+                else [],
+            }
+        )
+        report(segment.end, getattr(info, "duration", 0))
     return {
         "text": "".join(str(segment["text"]) for segment in segments).strip(),
         "language": info.language or language,
@@ -296,7 +306,7 @@ class LocalTranscriber:
         if cached is not None:
             progress(
                 "loading_model",
-                30,
+                10,
                 f"{profile.model_name} уже скачана — загружаем её с диска",
             )
             return cached
@@ -308,12 +318,12 @@ class LocalTranscriber:
 
         progress(
             "downloading_model",
-            20,
+            7,
             f"Скачиваем {profile.model_name} ({profile.size_hint}). Это требуется только один раз.",
         )
         model_path = self._download_model(request, progress)
         self._check_cancelled(request)
-        progress("loading_model", 30, f"{profile.model_name} скачана — загружаем модель")
+        progress("loading_model", 10, f"{profile.model_name} скачана — загружаем модель")
         return Path(model_path)
 
     def _download_model(
@@ -332,6 +342,7 @@ class LocalTranscriber:
         process.start()
         started_at = time.monotonic()
         last_report = 0.0
+        download_size = sum(giga.files(profile.gigaam).values()) if profile.gigaam else 0
         payload: dict[str, Any] | None = None
         try:
             while process.is_alive():
@@ -365,7 +376,8 @@ class LocalTranscriber:
                         f"Подключаемся для скачивания {profile.model_name} "
                         f"({profile.size_hint}) — прошло {elapsed}."
                     )
-                progress("downloading_model", 20, message)
+                fraction = min(1, last_report / download_size) if download_size else 0
+                progress("downloading_model", 7 + 3 * fraction, message)
                 process.join(timeout=0.5)
 
             if payload is None:
@@ -415,78 +427,56 @@ class LocalTranscriber:
             name=f"{engine}-inference",
         )
         process.start()
-        started_at = time.monotonic()
-        inference_started_at: float | None = None
-        device_label: str | None = None
-        speaker_stage = None
-        payload: dict[str, Any] | None = None
+        # Upload and preparation occupy 0–10%, optional diarization 10–28%.
+        # Reserve the last percent for export, and 100% for successful completion.
+        loading = 28 if request.speaker_count is not None else 10
+        recognition = loading + 2
+        device = ""
         try:
-            while process.is_alive():
+            while True:
                 if self._cancelled(request):
-                    process.terminate()
-                    process.join(timeout=5)
-                    if process.is_alive():
-                        process.kill()
                     raise TranscriptionCancelled("Транскрипция отменена")
                 try:
-                    event = result_queue.get_nowait()
-                    if event["event"] in {"speaker_download", "diarizing"}:
-                        speaker_stage = event["event"]
-                    elif event["event"] == "asr":
-                        speaker_stage = None
-                        started_at = time.monotonic()
-                    elif event.get("event") == "model_loaded":
-                        inference_started_at = time.monotonic()
-                        if event.get("device") == "cuda":
-                            device_label = "GPU"
-                        elif event.get("device") == "mps":
-                            device_label = "Metal"
-                        elif event.get("device") == "cpu":
-                            device_label = "CPU"
-                    elif event.get("event") == "result":
-                        payload = event
+                    event = result_queue.get(timeout=0.25)
                 except queue.Empty:
-                    pass
-                if speaker_stage:
-                    message = (
-                        "Скачиваем модуль диаризации (~47 МБ)"
-                        if speaker_stage == "speaker_download"
-                        else "Определяем, кто и когда говорит"
-                    )
-                    progress(speaker_stage, 30, message)
-                elif inference_started_at is None:
-                    elapsed = _format_elapsed(time.monotonic() - started_at)
-                    progress(
-                        "loading_model",
-                        30,
-                        f"Загружаем {get_model_profile(request.model_profile).model_name} "
-                        f"в память — прошло {elapsed}",
-                    )
-                else:
-                    elapsed = _format_elapsed(time.monotonic() - inference_started_at)
-                    device_note = f" на {device_label}" if device_label else ""
-                    progress(
-                        "transcribing",
-                        40,
-                        f"Распознаём речь локально{device_note} — прошло {elapsed}. "
-                        "Длинные записи могут обрабатываться продолжительное время.",
-                    )
-                process.join(timeout=1)
-            if payload is None:
-                try:
-                    while True:
-                        event = result_queue.get(timeout=2)
-                        if event.get("event") == "result":
-                            payload = event
-                            break
-                except queue.Empty as exc:
+                    if process.is_alive():
+                        continue
                     raise RuntimeError(
                         f"Процесс распознавания завершился без результата (код {process.exitcode})"
-                    ) from exc
-            if payload is None:
-                raise RuntimeError(
-                    f"Процесс распознавания завершился без результата (код {process.exitcode})"
-                )
+                    ) from None
+                kind = event["event"]
+                if kind == "result":
+                    payload = event
+                    break
+                if kind == "speaker_download":
+                    progress(kind, 10, "Скачиваем модуль диаризации (~47 МБ)")
+                elif kind in {"diarizing", "speaker_progress"}:
+                    part = event.get("done", 0) / event.get("total", 1)
+                    progress("diarizing", 10 + 18 * part, "Определяем, кто и когда говорит")
+                elif kind == "asr":
+                    progress("loading_model", loading, "Загружаем модель распознавания")
+                elif kind == "model_loaded":
+                    device = {"cuda": "GPU", "mps": "Metal", "cpu": "CPU"}.get(
+                        event.get("device"), ""
+                    )
+                    if engine == "gigaam":
+                        progress("detecting_speech", loading + 1, "Находим участки речи в записи")
+                    else:
+                        progress("transcribing", recognition, "Распознаём речь локально")
+                elif kind == "speech_ready":
+                    progress("transcribing", recognition, "Распознаём речь локально")
+                elif kind == "audio_progress":
+                    done, total = event["done"], event["total"]
+                    percent = recognition + (99 - recognition) * done / total
+                    unit = "речи" if engine == "gigaam" else "записи"
+                    suffix = f" · {device}" if device else ""
+                    progress(
+                        "transcribing",
+                        percent,
+                        f"Обработано {_format_elapsed(done)} из "
+                        f"{_format_elapsed(total)} {unit}{suffix}",
+                    )
+            process.join(timeout=1)
             if not payload.get("ok"):
                 raise RuntimeError(payload.get("error") or "Неизвестная ошибка распознавания")
             return payload
@@ -494,6 +484,9 @@ class LocalTranscriber:
             if process.is_alive():
                 process.terminate()
                 process.join(timeout=2)
+                if process.is_alive():
+                    process.kill()
+                    process.join(timeout=1)
             result_queue.close()
 
     def transcribe(
@@ -507,7 +500,7 @@ class LocalTranscriber:
         ]
         if importlib.util.find_spec(package) is None:
             raise RuntimeError(f"{package} не установлен. Переустановите зависимости проекта.")
-        progress("preparing", 10, "Подготавливаем аудиодорожку")
+        progress("preparing", 6, "Подготавливаем аудиодорожку")
         try:
             audio_path = extract_audio(
                 request.source,
@@ -524,7 +517,7 @@ class LocalTranscriber:
         detected_language = raw_result["language"]
         segments = raw_result["segments"]
 
-        progress("exporting", 90, "Формируем файлы результата")
+        progress("exporting", 99, "Формируем файлы результата")
         self._check_cancelled(request)
         files = write_exports(
             output_dir=request.output_dir,

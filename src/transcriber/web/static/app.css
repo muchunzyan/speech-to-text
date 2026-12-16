@@ -150,14 +150,14 @@ textarea { resize: vertical; line-height: 1.5; }
 .status-actions { display: flex; align-items: center; gap: 12px; }
 .progress-track { position: relative; height: 8px; overflow: hidden; border-radius: 999px; background: #272c34; margin-top: 20px; }
 #progress-bar { width: 0; height: 100%; background: var(--accent); border-radius: inherit; transition: width .3s ease; }
-.progress-track.indeterminate #progress-bar {
-  width: 35% !important; position: absolute; animation: indeterminate 1.35s ease-in-out infinite;
+.progress-times {
+  display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap;
+  gap: 6px 16px; margin-top: 14px; color: var(--muted); font-size: .88rem;
+  font-variant-numeric: tabular-nums;
 }
-@keyframes indeterminate {
-  from { transform: translateX(-110%); }
-  to { transform: translateX(320%); }
-}
-#status-message { color: var(--muted); margin: 12px 0 0; }
+.progress-times strong { font-weight: 600; color: var(--text); margin-left: 4px; }
+#remaining-time { color: var(--text); font-weight: 550; }
+#status-message { color: var(--muted); margin: 10px 0 0; font-size: .84rem; line-height: 1.5; }
 .error { color: var(--error); white-space: pre-wrap; }
 .result-duration { color: var(--muted); font-size: .82rem; margin: 8px 0 0; }
 #result-text { margin-top: 14px; min-height: 310px; background: #0e1013; }

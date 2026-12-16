@@ -9,6 +9,8 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from transcriber.progress import gigaam_batches
+
 BASE_URL = "https://cdn.chatwm.opensmodel.sberdevices.ru/GigaAM"
 V4 = "v4_rnnt"
 MULTILINGUAL = "multilingual_v2_rnnt"
@@ -121,14 +123,15 @@ def transcribe(
     def recognize(device: str) -> Any:
         model = _load_asr(directory, device)
         events.put({"event": "model_loaded", "device": device})
-        return model.transcribe_longform(
-            audio,
-            vad_model_path=str(directory / "vad.ckpt"),
-            language=language,
-            word_timestamps=word_timestamps,
-            fr_batch_size=1,
-            vad_batch_size=4,
-        )["e2e"]
+        with gigaam_batches(events):
+            return model.transcribe_longform(
+                audio,
+                vad_model_path=str(directory / "vad.ckpt"),
+                language=language,
+                word_timestamps=word_timestamps,
+                fr_batch_size=1,
+                vad_batch_size=4,
+            )["e2e"]
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
     if device == "cpu" and torch.backends.mps.is_available():

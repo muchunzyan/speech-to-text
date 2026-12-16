@@ -187,7 +187,14 @@
             <button class="cancel-button" id="cancel-button" type="button">Отменить</button>
           </div>
         </div>
-        <div class="progress-track" id="progress-track"><div id="progress-bar"></div></div>
+        <div class="progress-track" id="progress-track" role="progressbar"
+          aria-label="Общий прогресс" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+          <div id="progress-bar"></div>
+        </div>
+        <div class="progress-times hidden" id="progress-times">
+          <span>Прошло <strong id="elapsed-time"></strong></span>
+          <span id="remaining-time"></span>
+        </div>
         <p id="status-message">Сохраняем файл локально…</p>
         <p class="error hidden" id="error-message"></p>
       </section>

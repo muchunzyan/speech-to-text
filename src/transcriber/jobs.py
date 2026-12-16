@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import math
 import queue
 import shutil
 import tempfile
@@ -51,13 +52,25 @@ class Job:
     cancel_event: threading.Event = field(default_factory=threading.Event, repr=False)
     started_monotonic: float | None = field(default=None, repr=False)
     finished_monotonic: float | None = field(default=None, repr=False)
+    recognition_start: tuple[float, float] | None = field(default=None, repr=False)
+    estimated_finish: float | None = field(default=None, repr=False)
     created_at: str = field(default_factory=lambda: datetime.now(UTC).isoformat())
 
     def public(self) -> dict[str, Any]:
         downloads = {kind: f"/api/jobs/{self.id}/download/{kind}" for kind in self.result_files}
+        now = time.monotonic()
         elapsed_seconds = None
-        if self.started_monotonic is not None and self.finished_monotonic is not None:
-            elapsed_seconds = round(self.finished_monotonic - self.started_monotonic, 1)
+        if self.started_monotonic is not None:
+            end = self.finished_monotonic if self.finished_monotonic is not None else now
+            elapsed_seconds = round(end - self.started_monotonic, 1)
+        remaining = None
+        if (
+            self.status == "processing"
+            and self.stage == "transcribing"
+            and self.estimated_finish is not None
+            and self.estimated_finish > now
+        ):
+            remaining = math.ceil(self.estimated_finish - now)
         return {
             "id": self.id,
             "original_name": self.original_name,
@@ -72,15 +85,8 @@ class Job:
             "error": self.error,
             "downloads": downloads,
             "can_cancel": self.status in {"queued", "processing", "cancelling"},
-            "indeterminate": self.stage
-            in {
-                "downloading_model",
-                "loading_model",
-                "transcribing",
-                "speaker_download",
-                "diarizing",
-                "cancelling",
-            },
+            "indeterminate": False,
+            "estimated_remaining_seconds": remaining,
             "elapsed_seconds": elapsed_seconds,
             "created_at": self.created_at,
         }
@@ -226,13 +232,28 @@ class JobManager:
                 for job in self._jobs.values()
             )
 
-    def _update(self, job_id: str, stage: str, progress: int, message: str) -> None:
+    def _update(self, job_id: str, stage: str, progress: float, message: str) -> None:
         with self._jobs_lock:
             job = self._jobs[job_id]
             if job.cancel_event.is_set():
                 return
+            if stage == "transcribing":
+                now = time.monotonic()
+                # Use unrounded audio progress. Exclude preparation, downloads and diarization.
+                if job.recognition_start is None:
+                    job.recognition_start = now, progress
+                else:
+                    started, baseline = job.recognition_start
+                    if baseline < progress < 99:
+                        seconds_per_point = (now - started) / (progress - baseline)
+                        job.estimated_finish = now + seconds_per_point * (99 - progress)
+                    elif progress >= 99:
+                        job.estimated_finish = None
+            else:
+                job.recognition_start = None
+                job.estimated_finish = None
             job.stage = stage
-            job.progress = max(0, min(progress, 100))
+            job.progress = max(job.progress, min(int(progress), 99))
             job.message = message
 
     def _worker(self) -> None:
