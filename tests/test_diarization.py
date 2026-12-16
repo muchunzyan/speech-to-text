@@ -103,3 +103,54 @@ def test_web_speaker_names_update_all_exports(tmp_path, monkeypatch):
             assert "Олег: Отлично!" in data.text
             if kind == "json":
                 assert data.json()["segments"][1]["speaker"] == "Олег"
+
+
+@pytest.mark.parametrize("cores, expected", [(None, 1), (2, 1), (4, 2), (8, 6), (14, 8), (32, 8)])
+def test_cpu_thread_budget(monkeypatch, cores, expected):
+    monkeypatch.setattr(diarization.os, "cpu_count", lambda: cores)
+    assert diarization.cpu_threads() == expected
+
+
+def test_repeated_voice_profiles_do_not_create_extra_people():
+    import numpy as np
+
+    # Eight slightly different samples per speaker, not 32 distinct speakers.
+    vectors = {}
+    for i in range(32):
+        v = np.eye(4)[i % 4] + i / 1000
+        vectors[i] = v / np.linalg.norm(v)
+    names = diarization._merge_voices(vectors, {i: 32 - i for i in vectors})
+    assert names == {i: i % 4 for i in range(32)}
+
+
+def test_manual_count_bypasses_automatic_merging(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    import sherpa_onnx as sherpa
+    import soundfile
+
+    def fake_detector(cfg):
+        assert cfg.clustering.num_clusters == 4
+        assert cfg.segmentation.num_threads == cfg.embedding.num_threads == 6
+        turns = [SimpleNamespace(speaker=i, start=i, end=i + 1) for i in range(4)]
+        return SimpleNamespace(
+            sample_rate=16000,
+            process=lambda *a, **k: SimpleNamespace(sort_by_start_time=lambda: turns),
+        )
+
+    monkeypatch.setattr(diarization, "cpu_threads", lambda: 6)
+    monkeypatch.setattr(diarization, "_consolidate", lambda *args: pytest.fail("unexpected merge"))
+    monkeypatch.setattr(sherpa, "OfflineSpeakerDiarization", fake_detector)
+    monkeypatch.setattr(sherpa.OfflineSpeakerDiarizationConfig, "validate", lambda cfg: True)
+    monkeypatch.setattr(soundfile, "read", lambda *a, **k: (SimpleNamespace(ndim=1), 16000))
+    assert len(diarization.detect("file.wav", tmp_path, 4)) == 4
+
+
+def test_auto_limit_uses_closest_voice_instead_of_truncating():
+    import numpy as np
+
+    vectors = dict(enumerate(np.eye(17)))
+    vectors[16] = vectors[16] + vectors[3] * 0.25
+    mapping = diarization._merge_voices(vectors, {i: 20 - i for i in vectors})
+    assert len(set(mapping.values())) == 16
+    assert mapping[16] == 3

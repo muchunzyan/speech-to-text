@@ -7,6 +7,7 @@ import queue
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager, suppress
+from dataclasses import dataclass, field
 from types import SimpleNamespace
 from typing import Any
 
@@ -77,3 +78,38 @@ def gigaam_batches(events: Any) -> Iterator[None]:
         yield
     finally:
         module.DataLoader = original
+
+
+@dataclass
+class ParallelProgress:
+    """Combine two independently measured streams and wait for the slower one."""
+
+    starts: dict[str, float] = field(default_factory=dict)
+    fractions: dict[str, float] = field(
+        default_factory=lambda: {"parallel_asr": 0, "parallel_voices": 0}
+    )
+    deadlines: dict[str, float] = field(default_factory=dict)
+    audio: str = ""
+
+    def update(
+        self, stage: str, percent: float, message: str, now: float
+    ) -> tuple[float, str, float | None]:
+        if percent == 0:
+            self.starts[stage] = now
+            self.deadlines.pop(stage, None)
+        elif percent < 100:
+            started = self.starts.setdefault(stage, now)
+            self.deadlines[stage] = started + (now - started) * 100 / percent
+        self.fractions[stage] = percent
+        if message:
+            self.audio = message
+        speech = self.fractions["parallel_asr"]
+        voices = self.fractions["parallel_voices"]
+        summary = f"Распознавание {int(speech)}% · Собеседники {int(voices)}%"
+        if self.audio:
+            summary += f" · {self.audio}"
+        pending = [key for key, value in self.fractions.items() if value < 100]
+        eta = None
+        if pending and all(self.deadlines.get(key, 0) > now for key in pending):
+            eta = max(self.deadlines[key] for key in pending)
+        return 10 + 89 * (speech + voices) / 200, summary, eta

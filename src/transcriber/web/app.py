@@ -12,6 +12,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from transcriber import gigaam_backend as giga
 from transcriber.config import Settings
+from transcriber.diarization import MAX_SPEAKERS
 from transcriber.jobs import JobManager
 from transcriber.models import (
     choose_default_model_profile,
@@ -21,8 +22,6 @@ from transcriber.models import (
     model_profiles_public,
     model_repository,
 )
-
-MAX_SPEAKERS = 16
 
 SUPPORTED_EXTENSIONS = {
     ".aac",

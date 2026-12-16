@@ -16,6 +16,7 @@ from typing import Any, Protocol
 from transcriber.diarization import dialogue
 from transcriber.exporters import write_exports
 from transcriber.models import default_model_cache_directory
+from transcriber.progress import ParallelProgress
 from transcriber.transcription import (
     LocalTranscriber,
     TranscriptionCancelled,
@@ -52,6 +53,7 @@ class Job:
     cancel_event: threading.Event = field(default_factory=threading.Event, repr=False)
     started_monotonic: float | None = field(default=None, repr=False)
     finished_monotonic: float | None = field(default=None, repr=False)
+    parallel: ParallelProgress = field(default_factory=ParallelProgress, repr=False)
     recognition_start: tuple[float, float] | None = field(default=None, repr=False)
     estimated_finish: float | None = field(default=None, repr=False)
     created_at: str = field(default_factory=lambda: datetime.now(UTC).isoformat())
@@ -237,7 +239,12 @@ class JobManager:
             job = self._jobs[job_id]
             if job.cancel_event.is_set():
                 return
-            if stage == "transcribing":
+            if stage in {"parallel_asr", "parallel_voices"}:
+                progress, message, job.estimated_finish = job.parallel.update(
+                    stage, progress, message, time.monotonic()
+                )
+                stage = "transcribing"
+            elif stage == "transcribing":
                 now = time.monotonic()
                 # Use unrounded audio progress. Exclude preparation, downloads and diarization.
                 if job.recognition_start is None:

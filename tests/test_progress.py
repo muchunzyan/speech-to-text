@@ -117,3 +117,37 @@ def test_overall_progress_includes_optional_diarization(monkeypatch, tmp_path, c
         assert updates[0][:2] == ("diarizing", 19)
     assert updates[-1][:2] == ("transcribing", midpoint)
     assert "01:00 из 02:00" in updates[-1][2]
+
+
+def test_parallel_eta_waits_for_slower_worker():
+    from transcriber.progress import ParallelProgress
+
+    tracker = ParallelProgress()
+    tracker.update("parallel_voices", 0, "", 10)
+    tracker.update("parallel_asr", 0, "", 12)
+    assert tracker.update("parallel_voices", 25, "", 15)[2] is None
+    percentage, summary, end = tracker.update("parallel_asr", 50, "00:30 из 01:00", 16)
+    assert end == 30
+    assert percentage == 10 + 89 * 0.375
+    assert "50%" in summary and "25%" in summary
+    assert tracker.update("parallel_asr", 100, "", 20)[2] == 30
+    assert tracker.update("parallel_voices", 100, "", 30)[0] == 99
+
+
+@pytest.mark.parametrize(
+    "memory,gpu,expected", [(8, True, False), (24, False, False), (24, True, True)]
+)
+def test_parallel_requires_capacity_and_cached_models(tmp_path, monkeypatch, memory, gpu, expected):
+    from transcriber import transcription as t
+
+    audio = tmp_path / "source.wav"
+    audio.write_bytes(bytes(1_000_000))
+    device = SimpleNamespace(memory_gb=memory, gpu_acceleration=gpu)
+    monkeypatch.setattr(t, "detect_device_capabilities", lambda: device)
+    monkeypatch.setattr(t.diarization, "cpu_threads", lambda: 8)
+    request = t.TranscriptionRequest(
+        audio, "source.wav", tmp_path, speaker_count=0, model_cache_dir=tmp_path
+    )
+    assert not t._can_overlap(request, audio)
+    monkeypatch.setattr(t.diarization, "ready", lambda cache: True)
+    assert t._can_overlap(request, audio) is expected

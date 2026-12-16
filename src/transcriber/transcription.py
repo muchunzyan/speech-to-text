@@ -20,6 +20,7 @@ from transcriber.exporters import normalize_segments, write_exports
 from transcriber.media import extract_audio
 from transcriber.models import (
     default_model_cache_directory,
+    detect_device_capabilities,
     find_cached_model,
     get_model_profile,
     inference_engine,
@@ -84,6 +85,37 @@ def _format_elapsed(seconds: float) -> str:
     return f"{minutes:02d}:{secs:02d}"
 
 
+def _can_overlap(request: TranscriptionRequest, audio: Path) -> bool:
+    if request.speaker_count is None or diarization.cpu_threads() < 6:
+        return False
+    device = detect_device_capabilities()
+    if not device.gpu_acceleration or device.memory_gb < 16:
+        return False
+    # Keep short clips and very large decoded waveforms on the low-memory path.
+    if not audio.is_file() or not (30 * 32000 <= audio.stat().st_size <= device.memory_gb * 2**25):
+        return False
+    return diarization.ready(request.model_cache_dir)
+
+
+def _speakers_in_child(audio: str, cache: Path, count: int, events: Any) -> None:
+    try:
+        turns = diarization.detect(
+            audio, cache / "speakers", count, AudioProgress(events, "speaker_progress")
+        )
+        events.put({"event": "speaker_result", "ok": True, "turns": turns})
+    except Exception as exc:
+        events.put({"event": "speaker_result", "ok": False, "error": str(exc)})
+
+
+def _apply_turns(raw: dict[str, Any], turns: list[diarization.Turn]) -> None:
+    segments = raw.get("segments") or []
+    if turns:
+        segments = diarization.assign(segments, turns)
+    raw["segments"] = normalize_segments(segments)
+    if turns and raw["segments"]:
+        raw["text"] = diarization.dialogue(raw["segments"])
+
+
 def _transcribe_in_child(
     audio_path: str,
     model_path: str,
@@ -94,11 +126,12 @@ def _transcribe_in_child(
     speaker_count: int | None = None,
     cache: Path | None = None,
     offline: bool = False,
+    parallel: bool = False,
 ) -> None:
     """Run inference in a child process so an active job can be cancelled."""
     try:
         turns = []
-        if speaker_count is not None:
+        if speaker_count is not None and not parallel:
             assert cache is not None
             if not diarization.ready(cache):
                 result_queue.put({"event": "speaker_download"})
@@ -113,7 +146,11 @@ def _transcribe_in_child(
             result_queue.put({"event": "asr"})
         if engine == "gigaam":
             raw_result = giga.transcribe(
-                audio_path, Path(model_path), language, result_queue, word_timestamps=bool(turns)
+                audio_path,
+                Path(model_path),
+                language,
+                result_queue,
+                word_timestamps=parallel or bool(turns),
             )
         elif engine == "mlx":
             raw_result = _transcribe_with_mlx(
@@ -122,7 +159,7 @@ def _transcribe_in_child(
                 language,
                 initial_prompt,
                 result_queue,
-                word_timestamps=bool(turns),
+                word_timestamps=parallel or bool(turns),
             )
         elif engine == "ctranslate2":
             raw_result = _transcribe_with_faster_whisper(
@@ -131,23 +168,19 @@ def _transcribe_in_child(
                 language,
                 initial_prompt,
                 result_queue,
-                word_timestamps=bool(turns),
+                word_timestamps=parallel or bool(turns),
             )
         else:
             raise RuntimeError(f"Неизвестный движок распознавания: {engine}")
-        segments = raw_result.get("segments") or []
-        if turns:
-            segments = diarization.assign(segments, turns)
-        segments = normalize_segments(segments)
-        if turns and segments:
-            raw_result["text"] = diarization.dialogue(segments)
+        if not parallel:
+            _apply_turns(raw_result, turns)
         result_queue.put(
             {
                 "event": "result",
                 "ok": True,
                 "text": str(raw_result.get("text", "")).strip(),
                 "language": raw_result.get("language", language),
-                "segments": segments,
+                "segments": raw_result.get("segments") or [],
             }
         )
     except Exception as exc:
@@ -410,6 +443,7 @@ class LocalTranscriber:
     ) -> dict[str, Any]:
         context = multiprocessing.get_context("spawn")
         engine = get_model_profile(request.model_profile).engine(inference_engine())
+        parallel = _can_overlap(request, audio_path)
         result_queue = context.Queue(maxsize=8)
         process = context.Process(
             target=_transcribe_in_child,
@@ -423,31 +457,74 @@ class LocalTranscriber:
                 request.speaker_count,
                 request.model_cache_dir,
                 request.offline,
+                parallel,
             ),
             name=f"{engine}-inference",
         )
-        process.start()
+        workers = {"result": process}
+        if parallel:
+            workers["speaker_result"] = context.Process(
+                target=_speakers_in_child,
+                args=(
+                    str(audio_path),
+                    request.model_cache_dir,
+                    request.speaker_count,
+                    result_queue,
+                ),
+                name="diarization",
+            )
         # Upload and preparation occupy 0–10%, optional diarization 10–28%.
         # Reserve the last percent for export, and 100% for successful completion.
         loading = 28 if request.speaker_count is not None else 10
         recognition = loading + 2
         device = ""
+        pending = set(workers)
+        turns = []
+        started = []
         try:
-            while True:
+            for worker in workers.values():
+                worker.start()
+                started.append(worker)
+            if parallel:
+                progress("parallel_voices", 0, "")
+            while pending:
                 if self._cancelled(request):
                     raise TranscriptionCancelled("Транскрипция отменена")
                 try:
                     event = result_queue.get(timeout=0.25)
                 except queue.Empty:
-                    if process.is_alive():
-                        continue
-                    raise RuntimeError(
-                        f"Процесс распознавания завершился без результата (код {process.exitcode})"
-                    ) from None
+                    for key in pending:
+                        if not workers[key].is_alive():
+                            code = workers[key].exitcode
+                            raise RuntimeError(
+                                f"{workers[key].name} завершился без результата (код {code})"
+                            ) from None
+                    continue
                 kind = event["event"]
-                if kind == "result":
-                    payload = event
-                    break
+                if kind in workers:
+                    if not event.get("ok"):
+                        raise RuntimeError(event.get("error") or "Ошибка обработки записи")
+                    pending.remove(kind)
+                    if kind == "result":
+                        payload = event
+                    else:
+                        turns = event["turns"]
+                    if parallel:
+                        progress("parallel_asr" if kind == "result" else "parallel_voices", 100, "")
+                    continue
+                if parallel:
+                    if kind == "speaker_progress":
+                        progress("parallel_voices", 99 * event["done"] / event["total"], "")
+                    elif kind == "audio_progress":
+                        progress(
+                            "parallel_asr",
+                            99 * event["done"] / event["total"],
+                            f"{_format_elapsed(event['done'])} из "
+                            f"{_format_elapsed(event['total'])}",
+                        )
+                    elif kind in {"model_loaded", "speech_ready"}:
+                        progress("parallel_asr", 0, "")
+                    continue
                 if kind == "speaker_download":
                     progress(kind, 10, "Скачиваем модуль диаризации (~47 МБ)")
                 elif kind in {"diarizing", "speaker_progress"}:
@@ -476,17 +553,19 @@ class LocalTranscriber:
                         f"Обработано {_format_elapsed(done)} из "
                         f"{_format_elapsed(total)} {unit}{suffix}",
                     )
-            process.join(timeout=1)
-            if not payload.get("ok"):
-                raise RuntimeError(payload.get("error") or "Неизвестная ошибка распознавания")
+            if parallel:
+                _apply_turns(payload, turns)
             return payload
         finally:
-            if process.is_alive():
-                process.terminate()
-                process.join(timeout=2)
-                if process.is_alive():
-                    process.kill()
-                    process.join(timeout=1)
+            for worker in started:
+                if not pending:
+                    worker.join(timeout=1)
+                if worker.is_alive():
+                    worker.terminate()
+                    worker.join(timeout=2)
+                    if worker.is_alive():
+                        worker.kill()
+                        worker.join(timeout=1)
             result_queue.close()
 
     def transcribe(

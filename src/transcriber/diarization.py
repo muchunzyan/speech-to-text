@@ -3,13 +3,19 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import shutil
 import tarfile
 import tempfile
 import urllib.request
+from collections import defaultdict
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
+
+MAX_SPEAKERS = 16
+AUTO_THRESHOLD = 0.78
+Turn = tuple[float, float, int]
 
 BASE = "https://github.com/k2-fsa/sherpa-onnx/releases/download"
 SEGMENTATION = "sherpa-onnx-pyannote-segmentation-3-0"
@@ -76,20 +82,87 @@ def prepare(cache: Path, offline: bool) -> Path:
     return directory
 
 
+def cpu_threads() -> int:
+    """Keep spare CPU capacity for the UI, FFmpeg and the recognition worker."""
+    return min(8, max(1, (os.cpu_count() or 1) - 2))
+
+
+def _merge_voices(vectors: dict[int, Any], durations: dict[int, float]) -> dict[int, int]:
+    """Combine similar voice profiles, retaining the strongest evidence first."""
+    representatives = {}
+    mapping = {}
+    for key in sorted(durations, key=durations.get, reverse=True):
+        vector = vectors.get(key)
+        if vector is None:
+            continue
+        scores = {k: float(vector @ v) for k, v in representatives.items()}
+        closest = max(scores, key=scores.get) if scores else None
+        if closest is not None and (scores[closest] >= 0.5 or len(scores) >= MAX_SPEAKERS):
+            mapping[key] = closest
+        else:
+            mapping[key] = key
+            representatives[key] = vector
+    # Very short fragments may not yield an embedding. Keep a distinct label when
+    # possible. Beyond the UI limit, leave them to the nearest timed turn in assign().
+    remaining = MAX_SPEAKERS - len(representatives)
+    missing = sorted(durations.keys() - mapping.keys(), key=durations.get, reverse=True)
+    for key in missing[:remaining]:
+        mapping[key] = key
+    return mapping
+
+
+def _consolidate(turns: list[Turn], samples: Any, rate: int, config: Any) -> list[Turn]:
+    """Compare short voice samples across distant portions of a long recording."""
+    import numpy as np
+    import sherpa_onnx as sherpa
+
+    spans = defaultdict(list)
+    durations = defaultdict(float)
+    for start, end, speaker in turns:
+        spans[speaker].append((start, end))
+        durations[speaker] += end - start
+    if len(spans) < 2 or (len(samples) < rate * 120 and len(spans) <= MAX_SPEAKERS):
+        return turns
+
+    extractor = sherpa.SpeakerEmbeddingExtractor(config)
+    vectors = {}
+    for key, intervals in spans.items():
+        # Bound additional inference to six seconds per candidate, independent of file length.
+        longest = sorted(intervals, key=lambda span: span[1] - span[0], reverse=True)[:3]
+        clips = [samples[round(a * rate) : round(min(b, a + 6) * rate)] for a, b in longest]
+        clip = np.concatenate(clips)[: 6 * rate]
+        if len(clip) < rate // 4:
+            continue
+        stream = extractor.create_stream()
+        stream.accept_waveform(rate, clip)
+        stream.input_finished()
+        if extractor.is_ready(stream):
+            vector = np.asarray(extractor.compute(stream))
+            norm = np.linalg.norm(vector)
+            if norm > 0:
+                vectors[key] = vector / norm
+    mapping = _merge_voices(vectors, durations)
+    return [(start, end, mapping[key]) for start, end, key in turns if key in mapping]
+
+
 def detect(
     audio: str, directory: Path, count: int, callback: Callable[[int, int], int] | None = None
 ) -> list[tuple[float, float, int]]:
     import sherpa_onnx as sherpa
     import soundfile
 
+    threads = cpu_threads()
     cfg = sherpa.OfflineSpeakerDiarizationConfig(
         segmentation=sherpa.OfflineSpeakerSegmentationModelConfig(
+            num_threads=threads,
             pyannote=sherpa.OfflineSpeakerSegmentationPyannoteModelConfig(
                 model=str(directory / "segmentation.onnx")
-            )
+            ),
         ),
-        embedding=sherpa.SpeakerEmbeddingExtractorConfig(model=str(directory / EMBEDDING)),
-        clustering=sherpa.FastClusteringConfig(num_clusters=count or -1, threshold=0.5),
+        embedding=sherpa.SpeakerEmbeddingExtractorConfig(
+            model=str(directory / EMBEDDING), num_threads=threads
+        ),
+        clustering=sherpa.FastClusteringConfig(num_clusters=count or -1, threshold=AUTO_THRESHOLD),
     )
     if not cfg.validate():
         raise RuntimeError("Не удалось настроить разделение собеседников")
@@ -98,7 +171,11 @@ def detect(
     if rate != detector.sample_rate or samples.ndim != 1:
         raise ValueError("Для диаризации нужен монофайл 16 кГц")
     turns = detector.process(samples, callback=callback).sort_by_start_time()
-    return [(turn.start, turn.end, turn.speaker) for turn in turns]
+    result = [(turn.start, turn.end, turn.speaker) for turn in turns]
+    if count:
+        return result
+    del detector
+    return _consolidate(result, samples, rate, cfg.embedding)
 
 
 def _units(segment: dict[str, Any]) -> list[tuple[float, float, str]]:
